@@ -1,0 +1,132 @@
+package ai.strawberry.ui
+
+import ai.strawberry.agent.ActivityEvent
+import ai.strawberry.agent.LoopEvent
+import ai.strawberry.assist.AssistRequest
+import ai.strawberry.browse.AssistGateway
+import ai.strawberry.store.ChatStore
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** One agent-loop invocation. The factory is called per send, so every run gets a fresh loop + cache. */
+fun interface AgentRunner {
+    suspend fun run(prompt: String, emit: (LoopEvent) -> Unit): String
+}
+
+/** The ViewModel's window onto AssistCoordinator (T10); T12 adapts the real coordinator. */
+interface AssistSession : AssistGateway {
+    val pending: StateFlow<AssistRequest?>
+    fun onAssistTapped()
+    fun cancel()
+}
+
+/** Ordered event-log entry; T12 formats these into feed row copy. */
+sealed class FeedItem {
+    data class Searching(val query: String) : FeedItem()
+    data class Visiting(val url: String) : FeedItem()
+    data class Stuck(val url: String) : FeedItem()
+    data class Resumed(val url: String) : FeedItem()
+    data class VisitFailed(val url: String, val reason: String) : FeedItem()
+    data class ToolStarted(val name: String, val args: JSONObject) : FeedItem()
+    data class ToolFinished(val name: String, val ok: Boolean) : FeedItem()
+    data object WrapUpNotice : FeedItem()
+    data class Done(val visitedPages: Int) : FeedItem()
+    data object Aborted : FeedItem()
+    data class Failed(val message: String) : FeedItem()
+}
+
+data class ChatUiState(
+    val feed: List<FeedItem> = emptyList(),
+    val assistRequest: AssistRequest? = null,
+    val isRunning: Boolean = false,
+    val answer: String = "",
+)
+
+/**
+ * Owns at most one agent run. [newRunner] is called once per [send]; it must build a fresh
+ * AgentLoop with a fresh PageCache (cache is per-run state, never session state).
+ */
+class ChatViewModel(
+    private val store: ChatStore,
+    private val newRunner: (AssistGateway) -> AgentRunner,
+    private val assist: AssistSession,
+    private val scope: CoroutineScope = MainScope(),
+) {
+
+    private val _state = MutableStateFlow(ChatUiState())
+    val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    private var job: Job? = null
+    private var chatId: Long? = null
+
+    init {
+        scope.launch {
+            assist.pending.collect { request -> _state.update { it.copy(assistRequest = request) } }
+        }
+    }
+
+    fun send(prompt: String) {
+        if (job?.isActive == true) return
+        val chat = chatId ?: store.newChat().also { chatId = it }
+        store.saveMessage(chat, "user", prompt)
+        _state.update { it.copy(isRunning = true, answer = "") }
+
+        job = scope.launch {
+            var lastTool = "tool"
+            var completed = false
+            try {
+                val answer = newRunner(assist).run(prompt) { event ->
+                    if (isActive) {
+                        if (event is LoopEvent.ToolStarted) lastTool = event.name
+                        _state.update { it.withEvent(event, lastTool) }
+                    }
+                }
+                completed = true
+                store.saveMessage(chat, "assistant", answer)
+                _state.update { it.copy(isRunning = false, answer = answer) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                completed = true
+                _state.update {
+                    it.copy(isRunning = false, feed = it.feed + FeedItem.Failed(e.message ?: "run failed"))
+                }
+            } finally {
+                if (!completed) {
+                    _state.update { it.copy(isRunning = false, feed = it.feed + FeedItem.Aborted) }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        job?.cancel()
+        assist.cancel()
+        _state.update { it.copy(assistRequest = null) }
+    }
+
+    fun onAssistTapped() = assist.onAssistTapped()
+
+    private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
+        is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
+        is LoopEvent.ToolStarted -> copy(feed = feed + FeedItem.ToolStarted(event.name, event.args))
+        is LoopEvent.ToolFinished -> copy(feed = feed + FeedItem.ToolFinished(toolName, event.result.ok))
+        is ActivityEvent.Searching -> copy(feed = feed + FeedItem.Searching(event.query))
+        is ActivityEvent.Visiting -> copy(feed = feed + FeedItem.Visiting(event.url))
+        is ActivityEvent.Stuck -> copy(feed = feed + FeedItem.Stuck(event.url))
+        is ActivityEvent.Resumed -> copy(feed = feed + FeedItem.Resumed(event.url))
+        is ActivityEvent.VisitFailed -> copy(feed = feed + FeedItem.VisitFailed(event.url, event.reason))
+        LoopEvent.WrapUpNotice -> copy(feed = feed + FeedItem.WrapUpNotice)
+        is LoopEvent.Done -> copy(feed = feed + FeedItem.Done(event.visitedPages))
+    }
+}

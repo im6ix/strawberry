@@ -5,6 +5,7 @@ import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
+import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONObject
 
 class AgentLoop(
@@ -69,6 +70,8 @@ class AgentLoop(
         } else {
             try {
                 tool.execute(args, ctx)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 ToolResult.error("${call.name} failed: ${e.message}")
             }

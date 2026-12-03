@@ -12,6 +12,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -217,6 +222,29 @@ class AgentLoopTest {
         assertEquals("", answer)
         assertEquals(1, client.requests.size)
         assertEquals(0, events.filterIsInstance<LoopEvent.Done>().single().visitedPages)
+    }
+
+    @Test
+    fun `cancellation during tool execution terminates the loop`() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val tool = FakeTool("visit") { _, _ ->
+            started.complete(Unit)
+            awaitCancellation()
+        }
+        val client = FakeClient { _, _ ->
+            ChatResult("", listOf(call("call_1", "visit")))
+        }
+        val events = mutableListOf<LoopEvent>()
+
+        val job = launch {
+            AgentLoop(client, ToolRegistry(listOf(tool))).run("find reviews", "test-model") { events += it }
+        }
+        started.await()
+        job.cancel()
+        withTimeout(2_000) { job.join() }
+
+        assertTrue(job.isCancelled)
+        assertFalse(events.any { it is LoopEvent.Done })
     }
 
     private fun <T> runSuspending(block: suspend () -> T): T {
