@@ -1,6 +1,7 @@
 package ai.strawberry.net
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -17,7 +18,11 @@ import org.json.JSONObject
 
 class GoApiClient(private val baseUrl: String, private val apiKey: String) {
 
-    private val client = OkHttpClient()
+    // Reasoning models can pause before the first token or between deltas; a read timeout must
+    // never turn a live stream into a silent partial answer.
+    private val client = OkHttpClient.Builder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
 
     suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
         val request = Request.Builder()
@@ -42,7 +47,7 @@ class GoApiClient(private val baseUrl: String, private val apiKey: String) {
                             val body = r.body ?: throw IOException("empty response body from $baseUrl")
                             readStream(body.source(), onEvent)
                         }
-                    } catch (e: IOException) {
+                    } catch (e: Throwable) {
                         continuation.resumeWithException(e)
                         return
                     }

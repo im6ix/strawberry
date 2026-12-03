@@ -133,6 +133,23 @@ class GoApiClientTest {
         assertTrue(result.toolCalls.isEmpty())
     }
 
+    @Test
+    fun `throwing event callback fails the call instead of hanging`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("text.sse")),
+        )
+
+        val error = runCatching {
+            runSuspending {
+                client().streamChat(request()) { throw IllegalStateException("event handler boom") }
+            }
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalStateException)
+    }
+
     private fun <T> runSuspending(block: suspend () -> T): T {
         var outcome: Result<T>? = null
         val done = CountDownLatch(1)
