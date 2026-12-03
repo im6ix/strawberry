@@ -1,0 +1,211 @@
+package ai.strawberry.agent
+
+import ai.strawberry.browse.ExtractedPage
+import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ChatResult
+import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.PendingToolCall
+import ai.strawberry.net.StreamEvent
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AgentLoopTest {
+
+    private class FakeClient(
+        private val script: (Int, ChatRequest) -> ChatResult,
+    ) : GoApiClient("https://fake.invalid/v1/chat/completions", "test-key") {
+        val requests = mutableListOf<ChatRequest>()
+
+        override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+            val result = script(requests.size, req)
+            requests += req
+            result.content.takeIf { it.isNotEmpty() }?.let { onEvent(StreamEvent.TextDelta(it)) }
+            return result
+        }
+    }
+
+    private class FakeTool(
+        override val name: String,
+        private val block: suspend (JSONObject, RunContext) -> ToolResult,
+    ) : Tool {
+        val received = mutableListOf<JSONObject>()
+
+        override fun schema(): JSONObject = JSONObject()
+            .put("type", "function")
+            .put("function", JSONObject().put("name", name))
+
+        override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
+            received += args
+            return block(args, ctx)
+        }
+    }
+
+    private fun call(id: String, name: String, args: String = "{}") =
+        PendingToolCall(0, id, name, args)
+
+    private fun runLoop(
+        client: GoApiClient,
+        registry: ToolRegistry = ToolRegistry(emptyList()),
+        prompt: String = "find reviews",
+        events: MutableList<LoopEvent> = mutableListOf(),
+        maxToolCalls: Int = 20,
+    ): String = runSuspending {
+        AgentLoop(client, registry, maxToolCalls).run(prompt, "test-model") { events += it }
+    }
+
+    @Test
+    fun `dispatches tool call and loops with result`() {
+        val tool = FakeTool("visit") { _, ctx ->
+            ctx.cache.put(ExtractedPage("", "https://example.com", "Example", "page text", emptyList()))
+            ctx.emit(ActivityEvent.Visiting("https://example.com"))
+            ToolResult(true, JSONObject().put("page_id", "p1"))
+        }
+        val client = FakeClient { n, _ ->
+            if (n == 0) {
+                ChatResult("Let me look.", listOf(call("call_1", "visit", """{"url":"https://example.com"}""")))
+            } else {
+                ChatResult("Final answer.", emptyList())
+            }
+        }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, ToolRegistry(listOf(tool)), events = events)
+
+        assertEquals("Final answer.", answer)
+        assertEquals("https://example.com", tool.received.single().getString("url"))
+        assertEquals(2, client.requests.size)
+
+        val sent = client.requests[1].messages
+        assertEquals(ChatMessage("system", SystemPrompt.text), sent[0])
+        assertEquals(ChatMessage("user", "find reviews"), sent[1])
+        assertEquals("assistant", sent[2].role)
+        assertEquals("Let me look.", sent[2].content)
+        assertEquals(listOf(call("call_1", "visit", """{"url":"https://example.com"}""")), sent[2].toolCalls)
+        assertEquals("tool", sent[3].role)
+        assertEquals("call_1", sent[3].toolCallId)
+        assertEquals("p1", JSONObject(sent[3].content).getString("page_id"))
+
+        val tools = client.requests[0].tools
+        assertEquals(1, tools.length())
+        assertEquals("visit", tools.getJSONObject(0).getJSONObject("function").getString("name"))
+
+        assertEquals(1, events.filterIsInstance<ActivityEvent.Visiting>().size)
+        assertEquals(2, events.filterIsInstance<LoopEvent.AnswerDelta>().size)
+        assertEquals("Final answer.", events.filterIsInstance<LoopEvent.AnswerDelta>().last().text)
+        assertEquals(1, events.filterIsInstance<LoopEvent.Done>().size)
+        assertEquals(1, events.filterIsInstance<LoopEvent.Done>().single().visitedPages)
+    }
+
+    @Test
+    fun `enforces step cap`() {
+        val tool = FakeTool("visit") { _, _ -> ToolResult(true, JSONObject()) }
+        val client = FakeClient { n, _ -> ChatResult("", listOf(call("call_$n", "visit"))) }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, ToolRegistry(listOf(tool)), events = events)
+
+        assertEquals(20, tool.received.size)
+        assertEquals(20, client.requests.size)
+        assertEquals(1, events.count { it is LoopEvent.WrapUpNotice })
+        val wrapUpAt = events.indexOfFirst { it is LoopEvent.WrapUpNotice }
+        assertEquals(19, events.take(wrapUpAt).count { it is LoopEvent.ToolFinished })
+        assertTrue(answer.isNotBlank())
+        assertTrue(client.requests[19].messages.any { it.content == SystemPrompt.wrapUpNotice })
+        assertEquals(1, events.filterIsInstance<LoopEvent.Done>().size)
+    }
+
+    @Test
+    fun `tool exception becomes error result`() {
+        val tool = FakeTool("visit") { _, _ -> throw IllegalStateException("boom") }
+        val client = FakeClient { n, _ ->
+            if (n == 0) ChatResult("", listOf(call("call_1", "visit"))) else ChatResult("recovered", emptyList())
+        }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, ToolRegistry(listOf(tool)), events = events)
+
+        assertEquals("recovered", answer)
+        assertEquals(2, client.requests.size)
+        val error = JSONObject(client.requests[1].messages.last().content).getString("error")
+        assertTrue(error.contains("boom"))
+        assertFalse(events.filterIsInstance<LoopEvent.ToolFinished>().single().result.ok)
+    }
+
+    @Test
+    fun `unknown tool name yields error result`() {
+        val client = FakeClient { n, _ ->
+            if (n == 0) ChatResult("", listOf(call("call_1", "browse"))) else ChatResult("done", emptyList())
+        }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, events = events)
+
+        assertEquals("done", answer)
+        assertEquals(2, client.requests.size)
+        val message = client.requests[1].messages.last()
+        assertEquals("tool", message.role)
+        assertEquals("call_1", message.toolCallId)
+        assertTrue(JSONObject(message.content).getString("error").contains("browse"))
+        assertFalse(events.filterIsInstance<LoopEvent.ToolFinished>().single().result.ok)
+    }
+
+    @Test
+    fun `bad json args yield error result`() {
+        val tool = FakeTool("visit") { _, _ -> ToolResult(true, JSONObject()) }
+        val client = FakeClient { n, _ ->
+            if (n == 0) {
+                ChatResult("", listOf(call("call_1", "visit", "{not json")))
+            } else {
+                ChatResult("done", emptyList())
+            }
+        }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, ToolRegistry(listOf(tool)), events = events)
+
+        assertEquals("done", answer)
+        assertTrue(tool.received.isEmpty())
+        val error = JSONObject(client.requests[1].messages.last().content).getString("error")
+        assertTrue(error.contains("arguments"))
+        assertFalse(events.filterIsInstance<LoopEvent.ToolFinished>().single().result.ok)
+    }
+
+    @Test
+    fun `empty result terminates with empty answer`() {
+        val client = FakeClient { _, _ -> ChatResult("", emptyList()) }
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(client, events = events)
+
+        assertEquals("", answer)
+        assertEquals(1, client.requests.size)
+        assertEquals(0, events.filterIsInstance<LoopEvent.Done>().single().visitedPages)
+    }
+
+    private fun <T> runSuspending(block: suspend () -> T): T {
+        var outcome: Result<T>? = null
+        val done = CountDownLatch(1)
+        block.startCoroutine(
+            Continuation(EmptyCoroutineContext) { result ->
+                outcome = result
+                done.countDown()
+            },
+        )
+        assertTrue("AgentLoop.run did not finish", done.await(10, TimeUnit.SECONDS))
+        return outcome!!.getOrThrow()
+    }
+}

@@ -1,0 +1,33 @@
+package ai.strawberry.agent
+
+import ai.strawberry.browse.ExtractedPage
+import org.json.JSONObject
+
+interface Tool {
+    val name: String
+    fun schema(): JSONObject
+    suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult
+}
+
+data class ToolResult(val ok: Boolean, val json: JSONObject) {
+    companion object {
+        fun error(msg: String): ToolResult = ToolResult(false, JSONObject().put("error", msg))
+    }
+}
+
+class RunContext(val cache: PageCache, val emit: (ActivityEvent) -> Unit)
+
+class PageCache {
+    private val byUrl = LinkedHashMap<String, ExtractedPage>()
+
+    val size: Int get() = byUrl.size
+
+    fun get(url: String): ExtractedPage? = byUrl[url]
+
+    fun put(page: ExtractedPage): ExtractedPage {
+        byUrl[page.url]?.let { return it }
+        val stored = page.copy(pageId = "p${byUrl.size + 1}")
+        byUrl[page.url] = stored
+        return stored
+    }
+}

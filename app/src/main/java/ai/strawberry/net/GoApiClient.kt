@@ -16,7 +16,7 @@ import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
 
-class GoApiClient(private val baseUrl: String, private val apiKey: String) {
+open class GoApiClient(private val baseUrl: String, private val apiKey: String) {
 
     // Reasoning models can pause before the first token or between deltas; a read timeout must
     // never turn a live stream into a silent partial answer.
@@ -24,7 +24,7 @@ class GoApiClient(private val baseUrl: String, private val apiKey: String) {
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+    open suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
         val request = Request.Builder()
             .url(baseUrl)
             .header("Authorization", "Bearer $apiKey")

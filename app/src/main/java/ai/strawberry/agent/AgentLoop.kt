@@ -1,0 +1,89 @@
+package ai.strawberry.agent
+
+import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.PendingToolCall
+import ai.strawberry.net.StreamEvent
+import org.json.JSONObject
+
+class AgentLoop(
+    private val client: GoApiClient,
+    private val registry: ToolRegistry,
+    private val maxToolCalls: Int = 20,
+) {
+
+    suspend fun run(prompt: String, model: String, emit: (LoopEvent) -> Unit): String {
+        val messages = mutableListOf(
+            ChatMessage("system", SystemPrompt.text),
+            ChatMessage("user", prompt),
+        )
+        val ctx = RunContext(PageCache()) { emit(it) }
+        var executed = 0
+        var lastText = ""
+
+        while (true) {
+            val result = client.streamChat(ChatRequest(model, messages.toList(), registry.schemas())) { event ->
+                if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
+            }
+            lastText = result.content
+
+            // A truncated or empty stream is a valid (possibly empty) answer, never a crash.
+            if (result.toolCalls.isEmpty()) return done(result.content, ctx, emit)
+
+            messages += ChatMessage("assistant", result.content, toolCalls = result.toolCalls)
+
+            for (call in result.toolCalls) {
+                if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
+                executed++
+                val toolResult = dispatch(call, ctx, emit)
+                messages += ChatMessage("tool", toolResult.json.toString(), toolCallId = call.id)
+
+                if (executed == maxToolCalls - 1) {
+                    emit(LoopEvent.WrapUpNotice)
+                    messages += ChatMessage("user", SystemPrompt.wrapUpNotice)
+                }
+                if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
+            }
+        }
+    }
+
+    private suspend fun dispatch(
+        call: PendingToolCall,
+        ctx: RunContext,
+        emit: (LoopEvent) -> Unit,
+    ): ToolResult {
+        val args = runCatching { JSONObject(call.args) }.getOrNull()
+        if (args == null) {
+            emit(LoopEvent.ToolStarted(call.name, JSONObject()))
+            return ToolResult.error("bad arguments JSON for tool ${call.name}").also {
+                emit(LoopEvent.ToolFinished(it))
+            }
+        }
+
+        emit(LoopEvent.ToolStarted(call.name, args))
+        val tool = registry.get(call.name)
+        val result = if (tool == null) {
+            ToolResult.error("unknown tool: ${call.name}")
+        } else {
+            try {
+                tool.execute(args, ctx)
+            } catch (e: Exception) {
+                ToolResult.error("${call.name} failed: ${e.message}")
+            }
+        }
+        emit(LoopEvent.ToolFinished(result))
+        return result
+    }
+
+    private fun forcedAnswer(lastText: String): String = lastText.ifBlank { CAP_ANSWER }
+
+    private fun done(answer: String, ctx: RunContext, emit: (LoopEvent) -> Unit): String {
+        emit(LoopEvent.Done(ctx.cache.size))
+        return answer
+    }
+
+    private companion object {
+        const val CAP_ANSWER = "I reached the browsing step limit before finishing. Try a narrower request."
+    }
+}
