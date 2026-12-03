@@ -1,5 +1,6 @@
 package ai.strawberry.browse
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +43,11 @@ class ExtractionJsTest {
         val payload = runSnippet(stubDom)
 
         assertEquals(payload, runBridge(stubDom))
+        // Raw payload first: a JS-side cap regression must fail even though pageFrom re-clamps.
+        val raw = JSONObject(payload)
+        assertEquals(PageTextExtractor.MAX_TEXT_CHARS, raw.getString("text").length)
+        assertEquals(PageTextExtractor.MAX_LINKS, raw.getJSONArray("links").length())
+
         val page = ExtractionJs.pageFrom(payload, "https://example.com/article")
         assertEquals("Strawberry season", page.title)
         assertEquals(PageTextExtractor.MAX_TEXT_CHARS, page.text.length)

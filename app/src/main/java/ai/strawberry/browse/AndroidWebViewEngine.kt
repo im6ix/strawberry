@@ -11,11 +11,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
 import kotlin.coroutines.cancellation.CancellationException
@@ -67,8 +69,12 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
 
         var lastChallenge: String? = null
         while (true) {
-            val html = evaluateString(view, HTML_SNIPPET)
-                ?: return WebViewResult.Error("extraction failed")
+            val html = try {
+                withTimeout(LOAD_TIMEOUT_MS) { evaluateString(view, HTML_SNIPPET) }
+            } catch (e: TimeoutCancellationException) {
+                return WebViewResult.Error("load timeout")
+            }
+            if (html == null) return WebViewResult.Error("extraction failed")
             val verdict = withContext(Dispatchers.Default) {
                 detector.inspect(html.take(MAX_INSPECT_CHARS), mainFrameStatus)
             }
