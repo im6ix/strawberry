@@ -24,6 +24,8 @@ class PageCache {
 
     fun get(url: String): ExtractedPage? = byUrl[url]
 
+    fun getById(pageId: String): ExtractedPage? = byUrl.values.firstOrNull { it.pageId == pageId }
+
     fun put(page: ExtractedPage): ExtractedPage {
         byUrl[page.url]?.let { return it }
         val stored = page.copy(pageId = "p${byUrl.size + 1}")
