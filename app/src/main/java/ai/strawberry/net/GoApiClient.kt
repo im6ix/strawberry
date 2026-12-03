@@ -1,0 +1,151 @@
+package ai.strawberry.net
+
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSource
+import org.json.JSONArray
+import org.json.JSONObject
+
+class GoApiClient(private val baseUrl: String, private val apiKey: String) {
+
+    private val client = OkHttpClient()
+
+    suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+        val request = Request.Builder()
+            .url(baseUrl)
+            .header("Authorization", "Bearer $apiKey")
+            .header("Accept", "text/event-stream")
+            .post(req.toJson().toString().toRequestBody(JSON))
+            .build()
+
+        // shortcut: no coroutine runtime dependency, so cancellation does not abort the HTTP call;
+        // add kotlinx-coroutines + suspendCancellableCoroutine once Stop must free the socket early.
+        return suspendCoroutine { continuation ->
+            client.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use { r ->
+                            if (!r.isSuccessful) throw IOException("HTTP ${r.code} from $baseUrl")
+                            val body = r.body ?: throw IOException("empty response body from $baseUrl")
+                            readStream(body.source(), onEvent)
+                        }
+                    } catch (e: IOException) {
+                        continuation.resumeWithException(e)
+                        return
+                    }
+                    continuation.resume(result)
+                }
+            })
+        }
+    }
+
+    private fun readStream(source: BufferedSource, onEvent: (StreamEvent) -> Unit): ChatResult {
+        val content = StringBuilder()
+        val calls = LinkedHashMap<Int, PartialCall>()
+        // A dropped connection keeps the text that already arrived; tool calls are only kept when
+        // their arguments are complete JSON, so a half-parsed call never reaches the agent.
+        try {
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val data = line.substring(5).trim()
+                if (data.isEmpty()) continue
+                if (data == "[DONE]") break
+                val delta = runCatching { JSONObject(data) }.getOrNull()
+                    ?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                    ?: continue
+
+                (delta.opt("content") as? String)?.takeIf { it.isNotEmpty() }?.let {
+                    content.append(it)
+                    onEvent(StreamEvent.TextDelta(it))
+                }
+
+                val toolCalls = delta.optJSONArray("tool_calls") ?: continue
+                for (i in 0 until toolCalls.length()) {
+                    val call = toolCalls.optJSONObject(i) ?: continue
+                    val index = call.optInt("index", i)
+                    val partial = calls[index] ?: PartialCall().also {
+                        calls[index] = it
+                        onEvent(StreamEvent.ToolCallStart(index))
+                    }
+                    (call.opt("id") as? String)?.takeIf { it.isNotEmpty() }?.let { partial.id = it }
+                    val function = call.optJSONObject("function")
+                    (function?.opt("name") as? String)?.takeIf { it.isNotEmpty() }?.let { partial.name = it }
+                    (function?.opt("arguments") as? String)?.takeIf { it.isNotEmpty() }?.let {
+                        partial.args.append(it)
+                        onEvent(StreamEvent.ToolCallArgDelta(index, it))
+                    }
+                }
+            }
+        } catch (ignored: IOException) {
+            // Review Focus #3: a stream cut mid-arguments ends here, not with an exception.
+        }
+
+        val complete = calls.keys.sorted().mapNotNull { index ->
+            val partial = calls.getValue(index)
+            val args = partial.args.toString().ifBlank { "{}" }
+            if (partial.id.isEmpty() || partial.name.isEmpty() ||
+                runCatching { JSONObject(args) }.isFailure
+            ) {
+                null
+            } else {
+                PendingToolCall(index, partial.id, partial.name, args)
+            }
+        }
+        onEvent(StreamEvent.Finished)
+        return ChatResult(content.toString(), complete)
+    }
+
+    private fun ChatRequest.toJson(): JSONObject = JSONObject()
+        .put("model", model)
+        .put("stream", true)
+        .put("messages", JSONArray().apply { messages.forEach { put(it.toJson()) } })
+        .apply { if (tools.length() > 0) put("tools", tools) }
+
+    private fun ChatMessage.toJson(): JSONObject = JSONObject().apply {
+        put("role", role)
+        put("content", content)
+        if (toolCallId != null) put("tool_call_id", toolCallId)
+        if (toolCalls.isNotEmpty()) {
+            put(
+                "tool_calls",
+                JSONArray().apply {
+                    toolCalls.forEach { call ->
+                        put(
+                            JSONObject()
+                                .put("id", call.id)
+                                .put("type", "function")
+                                .put(
+                                    "function",
+                                    JSONObject().put("name", call.name).put("arguments", call.args),
+                                ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private class PartialCall {
+        var id = ""
+        var name = ""
+        val args = StringBuilder()
+    }
+
+    private companion object {
+        val JSON = "application/json; charset=utf-8".toMediaType()
+    }
+}

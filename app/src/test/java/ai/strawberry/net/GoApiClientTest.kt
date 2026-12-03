@@ -1,0 +1,148 @@
+package ai.strawberry.net
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class GoApiClientTest {
+
+    private lateinit var server: MockWebServer
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun client() = GoApiClient(server.url("/v1/chat/completions").toString(), "sk-go-test")
+
+    private fun request() =
+        ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "what is strawberry?")), JSONArray())
+
+    private fun fixture(name: String): String =
+        checkNotNull(javaClass.classLoader!!.getResource("stream/$name")) { "missing fixture $name" }.readText()
+
+    @Test
+    fun `text streams to deltas and result`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("text.sse")),
+        )
+        val events = mutableListOf<StreamEvent>()
+
+        val result = runSuspending { client().streamChat(request()) { events += it } }
+
+        assertEquals(
+            listOf(StreamEvent.TextDelta("Hello"), StreamEvent.TextDelta(" world"), StreamEvent.Finished),
+            events,
+        )
+        assertEquals("Hello world", result.content)
+        assertTrue(result.toolCalls.isEmpty())
+
+        val sent = server.takeRequest()
+        assertEquals("POST", sent.method)
+        assertEquals("/v1/chat/completions", sent.path)
+        assertEquals("Bearer sk-go-test", sent.getHeader("Authorization"))
+        val body = JSONObject(sent.body.readUtf8())
+        assertEquals("deepseek-v4-flash", body.getString("model"))
+        assertTrue(body.getBoolean("stream"))
+        assertEquals("what is strawberry?", body.getJSONArray("messages").getJSONObject(0).getString("content"))
+    }
+
+    @Test
+    fun `tool call fragments assemble`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("toolcall.sse")),
+        )
+        val events = mutableListOf<StreamEvent>()
+
+        val result = runSuspending { client().streamChat(request()) { events += it } }
+
+        assertEquals(
+            listOf(
+                StreamEvent.TextDelta("Let me look"),
+                StreamEvent.ToolCallStart(0),
+                StreamEvent.ToolCallArgDelta(0, "{\"url\":\"ht"),
+                StreamEvent.ToolCallArgDelta(0, "tp://x.com\"}"),
+                StreamEvent.Finished,
+            ),
+            events,
+        )
+        val call = result.toolCalls.single()
+        assertEquals(0, call.index)
+        assertEquals("call_1", call.id)
+        assertEquals("visit", call.name)
+        assertEquals("http://x.com", JSONObject(call.args).getString("url"))
+    }
+
+    @Test
+    fun `partial tool_call stream yields no tool call and no crash`() {
+        val full = fixture("toolcall-partial.sse")
+        val cut = full.indexOf("p://x.com") + 1
+        check(cut > 0) { "fixture no longer split mid-arguments" }
+        val prefix = full.substring(0, cut)
+        // DISCONNECT_DURING_RESPONSE_BODY sends exactly the first half of the body, so pad it
+        // until its midpoint lands one byte into the second argument fragment.
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(full + " ".repeat(2 * prefix.length - full.length))
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+        )
+
+        val events = mutableListOf<StreamEvent>()
+
+        val result = runSuspending { client().streamChat(request()) { events += it } }
+
+        // Only the text and the incomplete argument fragment arrived; the call never completed.
+        assertEquals(
+            listOf(
+                StreamEvent.TextDelta("Let me look"),
+                StreamEvent.ToolCallStart(0),
+                StreamEvent.ToolCallArgDelta(0, "{\"url\":\"htt"),
+                StreamEvent.Finished,
+            ),
+            events,
+        )
+        assertEquals("Let me look", result.content)
+        assertTrue(result.toolCalls.isEmpty())
+    }
+
+    private fun <T> runSuspending(block: suspend () -> T): T {
+        var outcome: Result<T>? = null
+        val done = CountDownLatch(1)
+        block.startCoroutine(
+            Continuation(EmptyCoroutineContext) { result ->
+                outcome = result
+                done.countDown()
+            },
+        )
+        assertTrue("streamChat did not finish", done.await(10, TimeUnit.SECONDS))
+        return outcome!!.getOrThrow()
+    }
+}
