@@ -42,7 +42,7 @@ class FindOnPageTool : Tool {
         if (needle.isBlank()) return ToolResult.error("missing needle")
 
         val page = ctx.cache.getById(pageId) ?: return ToolResult.error("unknown page_id: $pageId")
-        val lines = page.text.lines()
+        val lines = segments(page.text)
         val matches = JSONArray()
         lines.forEachIndexed { i, line ->
             if (line.contains(needle, ignoreCase = true)) {
@@ -55,5 +55,17 @@ class FindOnPageTool : Tool {
             }
         }
         return ToolResult(true, JSONObject().put("matches", matches))
+    }
+
+    // The fast extractor emits one whitespace-normalized line, so fall back to sentence windows.
+    private fun segments(text: String): List<String> =
+        if (text.contains('\n')) {
+            text.lines()
+        } else {
+            text.split(SENTENCE_BREAK).map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+    private companion object {
+        val SENTENCE_BREAK = Regex("(?<=[.?!])\\s+")
     }
 }

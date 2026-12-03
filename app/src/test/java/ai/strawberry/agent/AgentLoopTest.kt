@@ -15,6 +15,7 @@ import kotlin.coroutines.startCoroutine
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,8 +64,9 @@ class AgentLoopTest {
         prompt: String = "find reviews",
         events: MutableList<LoopEvent> = mutableListOf(),
         maxToolCalls: Int = 20,
+        cache: PageCache = PageCache(),
     ): String = runSuspending {
-        AgentLoop(client, registry, maxToolCalls).run(prompt, "test-model") { events += it }
+        AgentLoop(client, registry, maxToolCalls, cache).run(prompt, "test-model") { events += it }
     }
 
     @Test
@@ -108,6 +110,27 @@ class AgentLoopTest {
         assertEquals("Final answer.", events.filterIsInstance<LoopEvent.AnswerDelta>().last().text)
         assertEquals(1, events.filterIsInstance<LoopEvent.Done>().size)
         assertEquals(1, events.filterIsInstance<LoopEvent.Done>().single().visitedPages)
+    }
+
+    @Test
+    fun `injected page cache reaches run context`() {
+        val cache = PageCache()
+        var seen: PageCache? = null
+        val tool = FakeTool("visit") { _, ctx ->
+            seen = ctx.cache
+            ToolResult(true, JSONObject())
+        }
+        val client = FakeClient { n, _ ->
+            if (n == 0) {
+                ChatResult("", listOf(call("call_1", "visit")))
+            } else {
+                ChatResult("done", emptyList())
+            }
+        }
+
+        runLoop(client, ToolRegistry(listOf(tool)), cache = cache)
+
+        assertSame(cache, seen)
     }
 
     @Test

@@ -11,6 +11,7 @@ class AgentLoop(
     private val client: GoApiClient,
     private val registry: ToolRegistry,
     private val maxToolCalls: Int = 20,
+    private val cache: PageCache = PageCache(),
 ) {
 
     suspend fun run(prompt: String, model: String, emit: (LoopEvent) -> Unit): String {
@@ -18,7 +19,7 @@ class AgentLoop(
             ChatMessage("system", SystemPrompt.text),
             ChatMessage("user", prompt),
         )
-        val ctx = RunContext(PageCache()) { emit(it) }
+        val ctx = RunContext(cache) { emit(it) }
         var executed = 0
         var lastText = ""
 

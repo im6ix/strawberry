@@ -259,6 +259,35 @@ class ToolsTest {
     }
 
     @Test
+    fun `find_on_page builds sentence windows on single-line text`() {
+        val cache = PageCache()
+        val page = cache.put(
+            ExtractedPage(
+                "",
+                "https://example.com/battery",
+                "Battery",
+                "Intro sentence. The battery drains fast. Outro sentence.",
+                emptyList(),
+            ),
+        )
+
+        val result = runSuspending {
+            FindOnPageTool().execute(
+                JSONObject().put("page_id", page.pageId).put("needle", "battery"),
+                context(cache),
+            )
+        }
+
+        assertTrue(result.json.toString(), result.ok)
+        val matches = result.json.getJSONArray("matches")
+        assertEquals(1, matches.length())
+        val match = matches.getJSONObject(0)
+        assertEquals("The battery drains fast.", match.getString("line"))
+        assertEquals("Intro sentence.", match.getString("before"))
+        assertEquals("Outro sentence.", match.getString("after"))
+    }
+
+    @Test
     fun `missing arguments yield error results`() {
         val cache = PageCache()
         val tools = listOf(
