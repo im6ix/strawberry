@@ -1,7 +1,26 @@
 package ai.strawberry
 
+import ai.strawberry.agent.AgentLoop
+import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.ToolRegistry
+import ai.strawberry.assist.AssistCoordinator
+import ai.strawberry.browse.AndroidWebViewEngine
+import ai.strawberry.browse.ChallengeDetector
+import ai.strawberry.browse.FastFetcher
+import ai.strawberry.browse.FetchEngine
+import ai.strawberry.net.GoApiClient
+import ai.strawberry.search.DdgSearcher
+import ai.strawberry.settings.KeystoreKeyProvider
+import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.ChatStore
+import ai.strawberry.tools.FindOnPageTool
+import ai.strawberry.tools.VisitTool
+import ai.strawberry.tools.WebSearchTool
+import ai.strawberry.ui.AgentRunner
 import ai.strawberry.ui.AssistScreen
+import ai.strawberry.ui.AssistSessionImpl
 import ai.strawberry.ui.ChatScreen
+import ai.strawberry.ui.ChatViewModel
 import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -15,17 +34,49 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import okhttp3.OkHttpClient
 
 /** Top-level destinations; plain state navigation, no navigation library. */
 enum class Screen { Home, Chat, Assist, Settings }
 
-/** Single-activity Compose shell. Task 5 adds the shared object graph. */
+/** Single-activity Compose shell with the shared object graph. */
 class MainActivity : ComponentActivity() {
 
     private var screen by mutableStateOf(Screen.Home)
 
+    /** Activity scope: the run and its feed survive navigation between screens. */
+    private lateinit var chatViewModel: ChatViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val store = ChatStore(applicationContext)
+        val secure = SecurePrefs(
+            getSharedPreferences(PREFS, MODE_PRIVATE),
+            KeystoreKeyProvider(),
+        )
+        val engine = AndroidWebViewEngine(this)
+        val coordinator = AssistCoordinator(engine)
+        val http = OkHttpClient()
+        val fast = FastFetcher(http)
+        val searcher = DdgSearcher(http)
+
+        chatViewModel = ChatViewModel(
+            store = store,
+            newRunner = { gateway ->
+                // Fresh loop and cache per send: the cache is run state, never session state.
+                val cache = PageCache()
+                val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
+                val registry = ToolRegistry(
+                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool()),
+                )
+                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty())
+                val loop = AgentLoop(client, registry, cache = cache)
+                AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
+            },
+            assist = AssistSessionImpl(engine, coordinator),
+        )
+
         setContent {
             StrawberryTheme {
                 Surface(
@@ -41,5 +92,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val PREFS = "strawberry"
+        const val GO_ENDPOINT = "https://opencode.ai/zen/go/v1/chat/completions"
     }
 }

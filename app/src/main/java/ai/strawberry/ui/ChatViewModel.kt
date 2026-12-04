@@ -7,6 +7,7 @@ import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.StoredMessage
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -52,11 +53,16 @@ sealed class FeedItem {
     data class Failed(val message: String) : FeedItem()
 }
 
+/** One picked image already copied into app storage. */
+data class StoredAttachment(val path: String, val mime: String)
+
 data class ChatUiState(
     val feed: List<FeedItem> = emptyList(),
     val assistRequest: AssistRequest? = null,
     val isRunning: Boolean = false,
     val answer: String = "",
+    val transcript: List<StoredMessage> = emptyList(),
+    val modelId: String = ModelCatalog.DEFAULT_MODEL,
 )
 
 /**
@@ -82,22 +88,44 @@ class ChatViewModel(
         }
     }
 
-    fun send(prompt: String) {
+    fun open(chatId: Long) {
+        this.chatId = chatId
+        _state.update { it.copy(transcript = store.messages(chatId)) }
+    }
+
+    fun setModel(id: String) {
+        _state.update { it.copy(modelId = id) }
+    }
+
+    fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()) {
         if (job?.isActive == true) return
         val chat = chatId ?: store.newChat().also { chatId = it }
-        store.saveMessage(chat, "user", prompt)
-        _state.update { it.copy(isRunning = true, answer = "") }
+        val history = store.messages(chat)
+            .filter { it.role == "user" || it.role == "assistant" }
+            .map {
+                ChatMessage(
+                    role = it.role,
+                    content = it.content,
+                    images = it.attachmentPath?.let(ImageStore::base64)?.let { b64 -> listOf(b64) }
+                        ?: emptyList(),
+                )
+            }
+        val first = attachments.firstOrNull()
+        val saved = StoredMessage("user", prompt, first?.path, first?.mime)
+        store.saveMessage(chat, saved.role, saved.content, saved.attachmentPath, saved.attachmentMime)
+        val turn = ChatMessage(
+            role = "user",
+            content = prompt,
+            images = attachments.mapNotNull { ImageStore.base64(it.path) },
+        )
+        val model = _state.value.modelId
+        _state.update { it.copy(isRunning = true, answer = "", transcript = it.transcript + saved) }
 
         job = scope.launch {
             var lastTool = "tool"
             var completed = false
             try {
-                // Task 5 replaces the empty history + default model placeholders with the chat's own.
-                val answer = newRunner(assist).run(
-                    ModelCatalog.DEFAULT_MODEL,
-                    ChatMessage("user", prompt),
-                    emptyList(),
-                ) { event ->
+                val answer = newRunner(assist).run(model, turn, history) { event ->
                     if (isActive) {
                         if (event is LoopEvent.ToolStarted) lastTool = event.name
                         _state.update { it.withEvent(event, lastTool) }
@@ -105,7 +133,13 @@ class ChatViewModel(
                 }
                 completed = true
                 store.saveMessage(chat, "assistant", answer)
-                _state.update { it.copy(isRunning = false, answer = answer) }
+                _state.update {
+                    it.copy(
+                        isRunning = false,
+                        answer = answer,
+                        transcript = it.transcript + StoredMessage("assistant", answer),
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

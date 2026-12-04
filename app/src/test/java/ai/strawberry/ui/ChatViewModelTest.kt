@@ -9,12 +9,16 @@ import ai.strawberry.agent.ToolRegistry
 import ai.strawberry.agent.ToolResult
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
+import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.StoredMessage
+import android.util.Base64
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,9 +56,10 @@ class ChatViewModelTest {
 
     private fun viewModel(
         assist: AssistSession = FakeAssist(),
+        store: ChatStore = ChatStore(RuntimeEnvironment.getApplication()),
         runner: (AssistGateway) -> AgentRunner,
     ): ChatViewModel = ChatViewModel(
-        store = ChatStore(RuntimeEnvironment.getApplication()),
+        store = store,
         newRunner = runner,
         assist = assist,
         scope = scope,
@@ -181,6 +186,92 @@ class ChatViewModelTest {
         vm.send("two")
 
         assertEquals(2, built)
+    }
+
+    @Test
+    fun `second send passes prior turns as history`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val models = mutableListOf<String>()
+        val turns = mutableListOf<ChatMessage>()
+        val histories = mutableListOf<List<ChatMessage>>()
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { model, turn, history, _ ->
+                models += model
+                turns += turn
+                histories += history
+                "answer ${turns.size}"
+            }
+        }
+
+        vm.setModel("glm-5.3")
+        vm.send("first")
+        store.saveMessage(store.summaries().single().id, "tool", "{}")
+        vm.send("second")
+
+        assertEquals(listOf("glm-5.3", "glm-5.3"), models)
+        assertEquals(emptyList<ChatMessage>(), histories[0])
+        assertEquals(
+            listOf(ChatMessage("user", "first"), ChatMessage("assistant", "answer 1")),
+            histories[1],
+        )
+        assertEquals(ChatMessage("user", "second"), turns[1])
+    }
+
+    @Test
+    fun `open loads transcript without starting a run`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "hello")
+        store.saveMessage(chat, "assistant", "hi there")
+        var built = 0
+        val vm = viewModel(store = store) { _ ->
+            built++
+            AgentRunner { _, _, _, _ -> "unused" }
+        }
+
+        vm.open(chat)
+
+        assertEquals(
+            listOf(StoredMessage("user", "hello"), StoredMessage("assistant", "hi there")),
+            vm.state.value.transcript,
+        )
+        assertFalse(vm.state.value.isRunning)
+        assertEquals(0, built)
+    }
+
+    @Test
+    fun `attachment is stored and encoded for the turn and later history`() {
+        val app = RuntimeEnvironment.getApplication()
+        val bytes = byteArrayOf(1, 2, 3, 4, 5)
+        val file = File(app.filesDir, "attachment-${System.nanoTime()}.jpg")
+        file.writeBytes(bytes)
+        val expected = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val store = ChatStore(app)
+        val turns = mutableListOf<ChatMessage>()
+        val histories = mutableListOf<List<ChatMessage>>()
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, turn, history, _ ->
+                turns += turn
+                histories += history
+                "seen"
+            }
+        }
+
+        vm.send("describe this", listOf(StoredAttachment(file.absolutePath, "image/jpeg")))
+
+        assertEquals(listOf(expected), turns[0].images)
+        val chat = store.summaries().single().id
+        assertEquals(
+            listOf(
+                StoredMessage("user", "describe this", file.absolutePath, "image/jpeg"),
+                StoredMessage("assistant", "seen"),
+            ),
+            store.messages(chat),
+        )
+
+        vm.send("and again")
+
+        assertEquals(listOf(expected), histories[1].first().images)
     }
 
     private fun ChatViewModel.await(predicate: (ChatUiState) -> Boolean): ChatUiState =
