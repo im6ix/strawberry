@@ -24,6 +24,7 @@ import ai.strawberry.ui.ChatViewModel
 import ai.strawberry.ui.ChatsViewModel
 import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
+import ai.strawberry.ui.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -32,6 +33,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -50,6 +53,7 @@ class MainActivity : ComponentActivity() {
     /** Activity scope: the run and its feed survive navigation between screens. */
     private lateinit var chatViewModel: ChatViewModel
     private lateinit var chatsViewModel: ChatsViewModel
+    private lateinit var settingsViewModel: SettingsViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +84,7 @@ class MainActivity : ComponentActivity() {
             assist = AssistSessionImpl(engine, coordinator),
         )
         chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
+        settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope)
 
         setContent {
             StrawberryTheme {
@@ -87,6 +92,14 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
+                    val chatState by chatViewModel.state.collectAsState()
+                    val assistRequest = chatState.assistRequest
+
+                    // A resolved assist request returns the human to the waiting chat.
+                    LaunchedEffect(assistRequest, screen) {
+                        if (screen == Screen.Assist && assistRequest == null) screen = Screen.Chat
+                    }
+
                     when (screen) {
                         Screen.Home -> HomeScreen(
                             vm = chatsViewModel,
@@ -106,8 +119,21 @@ class MainActivity : ComponentActivity() {
                             onNewChat = { chatViewModel.newChat() },
                             onAssist = { screen = Screen.Assist },
                         )
-                        Screen.Assist -> AssistScreen()
-                        Screen.Settings -> SettingsScreen()
+                        Screen.Assist -> AssistScreen(
+                            engine = engine,
+                            onStop = {
+                                chatViewModel.stop()
+                                screen = Screen.Chat
+                            },
+                            onBack = { screen = Screen.Chat },
+                            url = assistRequest?.url.orEmpty(),
+                            // Retry the existing visible load; the coordinator owns detection.
+                            onContinue = { coordinator.onAssistTapped() },
+                        )
+                        Screen.Settings -> SettingsScreen(
+                            vm = settingsViewModel,
+                            onBack = { screen = Screen.Home },
+                        )
                     }
                 }
             }

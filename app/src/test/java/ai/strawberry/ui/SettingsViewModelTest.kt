@@ -1,0 +1,109 @@
+package ai.strawberry.ui
+
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.settings.KeyProvider
+import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.ChatStore
+import android.content.Context
+import android.content.SharedPreferences
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class SettingsViewModelTest {
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val prefs get(): SharedPreferences =
+        app.getSharedPreferences("strawberry", Context.MODE_PRIVATE)
+
+    private val keys = object : KeyProvider {
+        private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        override fun key(): SecretKey = key
+    }
+
+    private lateinit var store: ChatStore
+    private lateinit var secure: SecurePrefs
+
+    @Before
+    fun setUp() {
+        prefs.edit().clear().commit()
+        store = ChatStore(app)
+        store.clearAll()
+        secure = SecurePrefs(prefs, keys)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun viewModel() = SettingsViewModel(prefs, secure, store, scope)
+
+    @Test
+    fun `api key presence flips when a key is saved`() {
+        val vm = viewModel()
+        assertFalse(vm.hasApiKey.value)
+
+        vm.saveApiKey("sk-go-123")
+
+        assertTrue(vm.hasApiKey.value)
+        assertEquals("sk-go-123", secure.apiKey())
+    }
+
+    @Test
+    fun `display name and default model round trip through prefs`() {
+        val vm = viewModel()
+        assertEquals("", vm.displayName.value)
+        assertEquals(ModelCatalog.DEFAULT_MODEL, vm.defaultModelId.value)
+
+        vm.setDisplayName("Ada")
+        vm.setDefaultModel("kimi-k3")
+
+        assertEquals("Ada", vm.displayName.value)
+        assertEquals("Ada", prefs.getString("display_name", null))
+        assertEquals("kimi-k3", vm.defaultModelId.value)
+        assertEquals("kimi-k3", prefs.getString("default_model", null))
+    }
+
+    @Test
+    fun `chat count reflects stored chats`() {
+        repeat(2) {
+            val chat = store.newChat()
+            store.saveMessage(chat, "user", "Question $it")
+        }
+        val vm = viewModel()
+
+        assertEquals(2, vm.chatCount.value)
+    }
+
+    @Test
+    fun `clear history empties the store and the count`() {
+        repeat(2) {
+            val chat = store.newChat()
+            store.saveMessage(chat, "user", "Question $it")
+        }
+        val vm = viewModel()
+        assertEquals(2, vm.chatCount.value)
+
+        vm.clearHistory()
+
+        assertTrue(store.summaries().isEmpty())
+        assertEquals(0, vm.chatCount.value)
+    }
+}
