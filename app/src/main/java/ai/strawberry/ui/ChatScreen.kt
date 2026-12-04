@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,29 +118,42 @@ fun ChatScreen(
     val showAnswer = state.isRunning && state.answer.isNotEmpty()
     val showFeed = state.feed.isNotEmpty()
     val endIndex = rows.size - 1 + listOf(showStrip, showAnswer, showFeed).count { it }
-    var follow by remember { mutableStateOf(true) }
+    var following by remember { mutableStateOf(true) }
+    var autoScrolling by remember { mutableStateOf(false) }
 
-    // Opening a chat lands on its newest message.
+    // Opening a chat lands on its newest content.
     LaunchedEffect(state.chatId) {
-        follow = true
-        if (endIndex >= 0) listState.scrollToItem(endIndex)
-    }
-
-    // A user scroll away from the bottom stops following; returning to the bottom resumes it.
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val atBottom = info.totalItemsCount == 0 ||
-                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 2
-            atBottom to listState.isScrollInProgress
-        }.collect { (atBottom, scrolling) ->
-            if (atBottom) follow = true else if (scrolling) follow = false
+        following = true
+        if (endIndex < 0) return@LaunchedEffect
+        autoScrolling = true
+        try {
+            listState.scrollToItem(endIndex)
+            listState.scrollToNewestEnd()
+        } finally {
+            autoScrolling = false
         }
     }
 
-    // Follow the run while the newest content is in view; a deliberate scroll-up is left alone.
+    // Honest bottom detection: any remaining scrollable distance means the user is not at the end.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollForward to listState.isScrollInProgress }
+            .collect { (canScroll, scrolling) ->
+                when {
+                    !canScroll -> following = true
+                    scrolling && !autoScrolling -> following = false
+                }
+            }
+    }
+
+    // Follow updates only while pinned to the bottom; keep the bottom edge in view.
     LaunchedEffect(rows.size, state.answer.length, state.feed.size, state.isRunning) {
-        if (follow && endIndex >= 0) listState.scrollToItem(endIndex)
+        if (!following || endIndex < 0) return@LaunchedEffect
+        autoScrolling = true
+        try {
+            listState.scrollToNewestEnd()
+        } finally {
+            autoScrolling = false
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -201,7 +217,7 @@ fun ChatScreen(
                     StatusStrip(
                         stage = stageOf(state.feed, state.answer, state.isRunning),
                         running = state.isRunning,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 26.dp),
                     )
                 }
             }
@@ -464,7 +480,11 @@ private fun UserMessageRow(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Column(
+                Modifier
+                    .testTag("user-message")
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
                 message.attachmentPath?.let { path ->
                     val bitmap = remember(path) { BitmapFactory.decodeFile(path) }
                     if (bitmap != null) {
@@ -1039,6 +1059,18 @@ private fun SendStop(
                 color = MaterialTheme.colorScheme.onPrimary,
             )
         }
+    }
+}
+
+/** Keeps the bottom edge in view even when the newest answer or feed is one tall item. */
+private suspend fun LazyListState.scrollToNewestEnd() {
+    withFrameNanos { }
+    while (canScrollForward) {
+        val before = firstVisibleItemIndex to firstVisibleItemScrollOffset
+        val viewport = layoutInfo.viewportSize.height
+        if (viewport <= 0) return
+        scrollBy(viewport.toFloat())
+        if (before == (firstVisibleItemIndex to firstVisibleItemScrollOffset)) return
     }
 }
 
