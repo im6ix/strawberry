@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 
 /**
  * The conversation: stored transcript + live answer, compact stage strip, activity feed,
@@ -105,6 +108,37 @@ fun ChatScreen(
     val focusRequester = remember { FocusRequester() }
     val context = LocalContext.current
     val elapsed = rememberElapsedSeconds(state.isRunning)
+    val listState = rememberLazyListState()
+
+    val rows = state.transcript.filter { it.role == "user" || it.role == "assistant" }
+    val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
+    val showAnswer = state.isRunning && state.answer.isNotEmpty()
+    val showFeed = state.feed.isNotEmpty()
+    val endIndex = rows.size - 1 + listOf(showStrip, showAnswer, showFeed).count { it }
+    var follow by remember { mutableStateOf(true) }
+
+    // Opening a chat lands on its newest message.
+    LaunchedEffect(state.chatId) {
+        follow = true
+        if (endIndex >= 0) listState.scrollToItem(endIndex)
+    }
+
+    // A user scroll away from the bottom stops following; returning to the bottom resumes it.
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val atBottom = info.totalItemsCount == 0 ||
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 2
+            atBottom to listState.isScrollInProgress
+        }.collect { (atBottom, scrolling) ->
+            if (atBottom) follow = true else if (scrolling) follow = false
+        }
+    }
+
+    // Follow the run while the newest content is in view; a deliberate scroll-up is left alone.
+    LaunchedEffect(rows.size, state.answer.length, state.feed.size, state.isRunning) {
+        if (follow && endIndex >= 0) listState.scrollToItem(endIndex)
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -138,14 +172,15 @@ fun ChatScreen(
         ChatHeader(onBack = onBack, onNewChat = onNewChat)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("chat-list"),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            itemsIndexed(state.transcript.filter { it.role == "user" || it.role == "assistant" }) { _, message ->
+            itemsIndexed(rows) { _, message ->
                 if (message.role == "user") {
                     UserMessageRow(
                         message = message,
@@ -161,20 +196,28 @@ fun ChatScreen(
             }
 
             // While streaming the live document stands in for the transcript row the VM appends on completion.
-            if (state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted) {
+            if (showStrip) {
                 item {
                     StatusStrip(
                         stage = stageOf(state.feed, state.answer, state.isRunning),
                         running = state.isRunning,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
             }
 
-            if (state.isRunning && state.answer.isNotEmpty()) {
-                item { MarkdownText(state.answer, Modifier.fillMaxWidth()) }
+            if (showAnswer) {
+                item {
+                    MarkdownText(
+                        state.answer,
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 34.dp),
+                    )
+                }
             }
 
-            if (state.feed.isNotEmpty()) {
+            if (showFeed) {
                 item {
                     ActivityFeed(
                         feed = state.feed,
@@ -184,6 +227,7 @@ fun ChatScreen(
                             vm.onAssistTapped()
                             onAssist()
                         },
+                        modifier = Modifier.padding(top = 26.dp),
                     )
                 }
             }
@@ -465,6 +509,14 @@ private fun MenuItem(glyph: String, label: String, onClick: () -> Unit) {
 /** Six ordered stages; segments before the current one read completed. */
 private data class Stage(val label: String, val index: Int)
 
+internal data class SegmentFill(val completed: Int, val current: Int)
+
+/** The current segment trails the stage by one: Thinking lights the first, Reading sources the third. */
+internal fun stageFill(stageIndex: Int): SegmentFill {
+    val current = (stageIndex - 1).coerceIn(0, 5)
+    return SegmentFill(completed = current, current = current)
+}
+
 private fun stageOf(feed: List<FeedItem>, answer: String, running: Boolean): Stage {
     if (!running) return Stage("Stopped", 0)
     if (answer.isNotEmpty()) return Stage("Preparing answer", 5)
@@ -486,7 +538,7 @@ private fun stageOf(feed: List<FeedItem>, answer: String, running: Boolean): Sta
 }
 
 @Composable
-private fun StatusStrip(stage: Stage, running: Boolean) {
+private fun StatusStrip(stage: Stage, running: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val animationsOn = remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
@@ -503,7 +555,7 @@ private fun StatusStrip(stage: Stage, running: Boolean) {
         1f
     }
 
-    Column(Modifier.fillMaxWidth().testTag("stage-strip")) {
+    Column(modifier.fillMaxWidth().testTag("stage-strip")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
@@ -520,11 +572,13 @@ private fun StatusStrip(stage: Stage, running: Boolean) {
             )
         }
         Spacer(Modifier.height(12.dp))
+        val fill = stageFill(stage.index)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             repeat(6) { index ->
                 val color = when {
-                    index < stage.index -> MaterialTheme.colorScheme.tertiary
-                    index == stage.index && running -> MaterialTheme.colorScheme.primary
+                    !running -> MaterialTheme.colorScheme.outlineVariant
+                    index < fill.completed -> MaterialTheme.colorScheme.tertiary
+                    index == fill.current -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
                 Box(
@@ -556,9 +610,12 @@ private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
     val visited = finished?.visitedPages ?: visits
     val searches = feed.any { it is FeedItem.Searching } ||
         feed.any { it is FeedItem.ToolStarted && it.name == "web_search" }
+    val hits = feed.filterIsInstance<FeedItem.ToolFinished>()
+        .lastOrNull { it.name == "web_search" && it.hits != null }
+        ?.hits
     val reads = feed.count { it is FeedItem.ToolStarted && it.name == "find_on_page" }
 
-    if (searches) rows += FeedRow("Searched the web", "$visits hits")
+    if (searches) rows += FeedRow("Searched the web", hits?.let { "$it hits" })
     if (visits > 0 || feed.any { it is FeedItem.ToolStarted && it.name == "visit" }) {
         rows += FeedRow("Opened pages", "$visited")
     }
@@ -595,24 +652,28 @@ private fun ActivityFeed(
     running: Boolean,
     elapsedSeconds: Long,
     onAssist: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val rows = feedRows(feed, running)
 
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Working",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = formatElapsed(elapsedSeconds),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column(modifier.fillMaxWidth()) {
+        if (running) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Working",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = formatElapsed(elapsedSeconds),
+                    modifier = Modifier.testTag("feed-timer"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
         }
-        Spacer(Modifier.height(8.dp))
         Column {
             rows.forEach { row ->
                 if (row.assistUrl != null) {
@@ -746,7 +807,7 @@ private fun Composer(
         attachment?.let { file ->
             Row(
                 modifier = Modifier
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = 28.dp)
                     .padding(top = 12.dp)
                     .widthIn(max = 300.dp)
                     .clip(RoundedCornerShape(12.dp))
@@ -794,7 +855,7 @@ private fun Composer(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 80.dp)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 28.dp)
                 .padding(top = 16.dp, bottom = 8.dp)
                 .focusRequester(focusRequester)
                 .semantics { contentDescription = "Message" },
@@ -817,7 +878,7 @@ private fun Composer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 28.dp)
                 .padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

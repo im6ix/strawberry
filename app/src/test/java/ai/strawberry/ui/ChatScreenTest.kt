@@ -32,6 +32,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,14 +119,17 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `feed renders tool rows counts and failures after a run`() {
+    fun `feed renders a completed log with real search hits and no live header`() {
+        val results = JSONArray().apply {
+            repeat(5) { put(JSONObject().put("title", "hit $it")) }
+        }
         val vm = viewModel { _ ->
             AgentRunner { _, _, _, emit ->
                 emit(ActivityEvent.Searching("best keyboards"))
                 emit(ActivityEvent.Visiting("https://a.example"))
                 emit(ActivityEvent.Visiting("https://b.example"))
                 emit(LoopEvent.ToolStarted("web_search", JSONObject()))
-                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
+                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject().put("results", results))))
                 emit(LoopEvent.ToolStarted("visit", JSONObject()))
                 emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
                 emit(ActivityEvent.VisitFailed("https://bad.example", "HTTP 403"))
@@ -136,14 +140,95 @@ class ChatScreenTest {
         vm.send("find keyboards")
         content(vm)
 
-        compose.onNodeWithText("Working").assertIsDisplayed()
+        compose.onNodeWithText("Working").assertDoesNotExist()
+        compose.onNodeWithTag("feed-timer").assertDoesNotExist()
         compose.onNodeWithText("Searched the web").assertIsDisplayed()
+        compose.onNodeWithText("5 hits").assertIsDisplayed()
+        compose.onNodeWithText("2 hits").assertDoesNotExist()
         compose.onNodeWithText("Opened pages").assertIsDisplayed()
-        compose.onNodeWithText("2 hits").assertIsDisplayed()
         compose.onNodeWithTag("chat-list").performScrollToNode(hasText("HTTP 403", substring = true))
         compose.onNodeWithText("HTTP 403", substring = true).assertIsDisplayed()
         compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Finished"))
         compose.onNodeWithText("Finished").assertIsDisplayed()
+    }
+
+    @Test
+    fun `running feed shows a live timer`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Searching("best keyboards"))
+                awaitCancellation()
+            }
+        }
+        vm.send("find keyboards")
+        content(vm)
+
+        compose.onNodeWithText("Working").assertIsDisplayed()
+        compose.onNodeWithTag("feed-timer").assertIsDisplayed()
+    }
+
+    @Test
+    fun `long conversations open at the newest message`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        repeat(20) { index ->
+            store.saveMessage(chat, "user", "question $index")
+            store.saveMessage(chat, "assistant", "answer $index")
+        }
+        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+        content(vm)
+
+        compose.onNodeWithText("answer 19").assertIsDisplayed()
+    }
+
+    @Test
+    fun `sending follows the newest content when already at the bottom`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        repeat(20) { index ->
+            store.saveMessage(chat, "user", "question $index")
+            store.saveMessage(chat, "assistant", "answer $index")
+        }
+        val vm = viewModel(store) { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Searching("follow me"))
+                awaitCancellation()
+            }
+        }
+        vm.open(chat)
+        content(vm)
+
+        vm.send("new question")
+        compose.waitForIdle()
+
+        compose.onNodeWithText("new question").assertIsDisplayed()
+    }
+
+    @Test
+    fun `stage segments fill one stage behind the label`() {
+        assertEquals(SegmentFill(completed = 0, current = 0), stageFill(0))
+        assertEquals(SegmentFill(completed = 1, current = 1), stageFill(2))
+        assertEquals(SegmentFill(completed = 2, current = 2), stageFill(3))
+        assertEquals(SegmentFill(completed = 4, current = 4), stageFill(5))
+    }
+
+    @Test
+    fun `sections use the reference rhythm`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
+                emit(LoopEvent.AnswerDelta("Draft answer"))
+                awaitCancellation()
+            }
+        }
+        vm.send("find keyboards")
+        content(vm)
+
+        val strip = compose.onNodeWithTag("stage-strip").getUnclippedBoundsInRoot()
+        val answer = compose.onNodeWithText("Draft answer").getUnclippedBoundsInRoot()
+        assertTrue("sections inset like the mock", strip.left.value >= 27f)
+        assertTrue("strip to answer breathing room", answer.top.value - strip.bottom.value >= 40f)
     }
 
     @Test

@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -376,6 +377,45 @@ class ChatViewModelTest {
         assertEquals(
             listOf(StoredMessage("user", "duplicate"), StoredMessage("assistant", "answer")),
             vm.state.value.transcript,
+        )
+    }
+
+    @Test
+    fun `second send starts a fresh feed`() {
+        var runs = 0
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                runs++
+                emit(ActivityEvent.Searching("query $runs"))
+                "answer $runs"
+            }
+        }
+
+        vm.send("one")
+        assertEquals(listOf(FeedItem.Searching("query 1")), vm.state.value.feed)
+
+        vm.send("two")
+        assertEquals(listOf(FeedItem.Searching("query 2")), vm.state.value.feed)
+    }
+
+    @Test
+    fun `web search finish carries the real hit count`() {
+        val results = JSONArray().apply {
+            repeat(3) { put(JSONObject().put("title", "hit $it")) }
+        }
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
+                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject().put("results", results))))
+                "answer"
+            }
+        }
+
+        vm.send("find keyboards")
+
+        assertEquals(
+            FeedItem.ToolFinished("web_search", true, 3),
+            vm.state.value.feed.single { it is FeedItem.ToolFinished },
         )
     }
 

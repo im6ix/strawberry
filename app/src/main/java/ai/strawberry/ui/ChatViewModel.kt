@@ -46,7 +46,7 @@ sealed class FeedItem {
     data class Resumed(val url: String) : FeedItem()
     data class VisitFailed(val url: String, val reason: String) : FeedItem()
     data class ToolStarted(val name: String, val args: JSONObject) : FeedItem()
-    data class ToolFinished(val name: String, val ok: Boolean) : FeedItem()
+    data class ToolFinished(val name: String, val ok: Boolean, val hits: Int? = null) : FeedItem()
     data object WrapUpNotice : FeedItem()
     data class Done(val visitedPages: Int) : FeedItem()
     data object Aborted : FeedItem()
@@ -142,7 +142,15 @@ class ChatViewModel(
             images = attachments.mapNotNull { ImageStore.base64(it.path) },
         )
         val model = _state.value.modelId
-        _state.update { it.copy(chatId = chat, isRunning = true, answer = "", transcript = it.transcript + saved) }
+        _state.update {
+            it.copy(
+                chatId = chat,
+                isRunning = true,
+                answer = "",
+                feed = emptyList(),
+                transcript = it.transcript + saved,
+            )
+        }
 
         job = scope.launch {
             var lastTool = "tool"
@@ -219,7 +227,14 @@ class ChatViewModel(
     private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
         is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
         is LoopEvent.ToolStarted -> copy(feed = feed + FeedItem.ToolStarted(event.name, event.args))
-        is LoopEvent.ToolFinished -> copy(feed = feed + FeedItem.ToolFinished(toolName, event.result.ok))
+        is LoopEvent.ToolFinished -> {
+            val hits = if (toolName == "web_search" && event.result.ok) {
+                event.result.json.optJSONArray("results")?.length()
+            } else {
+                null
+            }
+            copy(feed = feed + FeedItem.ToolFinished(toolName, event.result.ok, hits))
+        }
         is ActivityEvent.Searching -> copy(feed = feed + FeedItem.Searching(event.query))
         is ActivityEvent.Visiting -> copy(feed = feed + FeedItem.Visiting(event.url))
         is ActivityEvent.Stuck -> copy(feed = feed + FeedItem.Stuck(event.url))
