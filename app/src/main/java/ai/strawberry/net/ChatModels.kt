@@ -7,6 +7,8 @@ data class ChatMessage(
     val content: String,
     val toolCallId: String? = null,
     val toolCalls: List<PendingToolCall> = emptyList(),
+    /** Base64 JPEG payloads; when non-empty the wire content becomes multimodal parts. */
+    val images: List<String> = emptyList(),
 )
 
 data class ChatRequest(

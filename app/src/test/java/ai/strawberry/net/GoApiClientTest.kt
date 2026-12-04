@@ -73,6 +73,56 @@ class GoApiClientTest {
     }
 
     @Test
+    fun `images encode as a text part then image_url parts in order`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("text.sse")),
+        )
+        val message = ChatMessage(
+            "user",
+            "what is strawberry?",
+            images = listOf("AAAA", "BBBB"),
+        )
+
+        runSuspending {
+            client().streamChat(ChatRequest("deepseek-v4-flash", listOf(message), JSONArray())) {}
+        }
+
+        val content = JSONObject(server.takeRequest().body.readUtf8())
+            .getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+        assertEquals(3, content.length())
+        assertEquals("text", content.getJSONObject(0).getString("type"))
+        assertEquals("what is strawberry?", content.getJSONObject(0).getString("text"))
+        assertEquals("image_url", content.getJSONObject(1).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,AAAA",
+            content.getJSONObject(1).getJSONObject("image_url").getString("url"),
+        )
+        assertEquals("image_url", content.getJSONObject(2).getString("type"))
+        assertEquals(
+            "data:image/jpeg;base64,BBBB",
+            content.getJSONObject(2).getJSONObject("image_url").getString("url"),
+        )
+    }
+
+    @Test
+    fun `no images keeps content a plain string`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("text.sse")),
+        )
+
+        runSuspending { client().streamChat(request()) {} }
+
+        val content = JSONObject(server.takeRequest().body.readUtf8())
+            .getJSONArray("messages").getJSONObject(0).get("content")
+        assertTrue(content is String)
+        assertEquals("what is strawberry?", content)
+    }
+
+    @Test
     fun `tool call fragments assemble`() {
         server.enqueue(
             MockResponse()

@@ -122,7 +122,24 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
 
     private fun ChatMessage.toJson(): JSONObject = JSONObject().apply {
         put("role", role)
-        put("content", content)
+        put(
+            "content",
+            if (images.isEmpty()) {
+                content
+            } else {
+                // OpenAI-compatible multimodal content: the prompt first, then one image per payload.
+                JSONArray().apply {
+                    put(JSONObject().put("type", "text").put("text", content))
+                    images.forEach { b64 ->
+                        put(
+                            JSONObject()
+                                .put("type", "image_url")
+                                .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")),
+                        )
+                    }
+                }
+            },
+        )
         if (toolCallId != null) put("tool_call_id", toolCallId)
         if (toolCalls.isNotEmpty()) {
             put(
