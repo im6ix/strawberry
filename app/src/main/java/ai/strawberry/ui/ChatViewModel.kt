@@ -91,6 +91,11 @@ class ChatViewModel(
     }
 
     fun open(chatId: Long) {
+        // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
+        if (this.chatId == chatId) {
+            _state.update { it.copy(transcript = store.messages(chatId)) }
+            return
+        }
         this.chatId = chatId
         _state.update {
             it.copy(

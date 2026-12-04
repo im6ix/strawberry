@@ -244,6 +244,28 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `reopening the active chat keeps its live run state`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val gate = CompletableDeferred<Unit>()
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Searching("keyboards"))
+                gate.await()
+                "done"
+            }
+        }
+
+        vm.send("find keyboards")
+        vm.open(vm.state.value.chatId!!)
+
+        assertTrue(vm.state.value.isRunning)
+        assertEquals(listOf(FeedItem.Searching("keyboards")), vm.state.value.feed)
+
+        gate.complete(Unit)
+        vm.await { !it.isRunning }
+    }
+
+    @Test
     fun `new chat clears view state without cancelling the run`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val drain = CompletableDeferred<Unit>()
