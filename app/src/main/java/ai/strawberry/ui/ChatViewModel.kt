@@ -100,6 +100,19 @@ class ChatViewModel(
         }
     }
 
+    /** Starts a fresh chat without touching a run already in flight. */
+    fun newChat() {
+        chatId = null
+        _state.update {
+            it.copy(
+                transcript = emptyList(),
+                answer = "",
+                feed = emptyList(),
+                assistRequest = null,
+            )
+        }
+    }
+
     fun setModel(id: String) {
         _state.update { it.copy(modelId = id) }
     }

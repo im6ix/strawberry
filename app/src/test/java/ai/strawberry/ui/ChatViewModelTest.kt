@@ -240,6 +240,49 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `new chat clears view state without cancelling the run`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val drain = CompletableDeferred<Unit>()
+        val histories = mutableListOf<List<ChatMessage>>()
+        var started = false
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, history, _ ->
+                started = true
+                histories += history
+                drain.await()
+                "old answer"
+            }
+        }
+
+        vm.send("old question")
+        assertTrue(started)
+        val oldChat = store.summaries().single().id
+
+        vm.newChat()
+
+        val reset = vm.state.value
+        assertEquals(emptyList<StoredMessage>(), reset.transcript)
+        assertEquals("", reset.answer)
+        assertEquals(emptyList<FeedItem>(), reset.feed)
+        assertNull(reset.assistRequest)
+        assertTrue(reset.isRunning)
+        assertEquals(1, store.summaries().size)
+
+        drain.complete(Unit)
+        val finished = vm.await { !it.isRunning }
+        assertEquals(emptyList<StoredMessage>(), finished.transcript)
+        assertEquals("", finished.answer)
+        assertEquals(
+            listOf(StoredMessage("user", "old question"), StoredMessage("assistant", "old answer")),
+            store.messages(oldChat),
+        )
+
+        vm.send("fresh question")
+        assertEquals(emptyList<ChatMessage>(), histories.last())
+        assertEquals(2, store.summaries().size)
+    }
+
+    @Test
     fun `stale run completion does not leak into the opened chat`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val drain = CompletableDeferred<Unit>()

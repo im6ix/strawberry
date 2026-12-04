@@ -21,6 +21,7 @@ import ai.strawberry.ui.AssistScreen
 import ai.strawberry.ui.AssistSessionImpl
 import ai.strawberry.ui.ChatScreen
 import ai.strawberry.ui.ChatViewModel
+import ai.strawberry.ui.ChatsViewModel
 import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -34,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import okhttp3.OkHttpClient
 
 /** Top-level destinations; plain state navigation, no navigation library. */
@@ -46,15 +48,14 @@ class MainActivity : ComponentActivity() {
 
     /** Activity scope: the run and its feed survive navigation between screens. */
     private lateinit var chatViewModel: ChatViewModel
+    private lateinit var chatsViewModel: ChatsViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val store = ChatStore(applicationContext)
-        val secure = SecurePrefs(
-            getSharedPreferences(PREFS, MODE_PRIVATE),
-            KeystoreKeyProvider(),
-        )
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val secure = SecurePrefs(prefs, KeystoreKeyProvider())
         val engine = AndroidWebViewEngine(this)
         val coordinator = AssistCoordinator(engine)
         val http = OkHttpClient()
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
             },
             assist = AssistSessionImpl(engine, coordinator),
         )
+        chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
 
         setContent {
             StrawberryTheme {
@@ -84,7 +86,18 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     when (screen) {
-                        Screen.Home -> HomeScreen()
+                        Screen.Home -> HomeScreen(
+                            vm = chatsViewModel,
+                            onNewChat = {
+                                chatViewModel.newChat()
+                                screen = Screen.Chat
+                            },
+                            onOpenChat = { id ->
+                                chatViewModel.open(id)
+                                screen = Screen.Chat
+                            },
+                            onSettings = { screen = Screen.Settings },
+                        )
                         Screen.Chat -> ChatScreen()
                         Screen.Assist -> AssistScreen()
                         Screen.Settings -> SettingsScreen()
