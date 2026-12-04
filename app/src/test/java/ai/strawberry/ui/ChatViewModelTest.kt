@@ -240,6 +240,46 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `stale run completion does not leak into the opened chat`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val drain = CompletableDeferred<Unit>()
+        var started = false
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, _, emit ->
+                started = true
+                emit(LoopEvent.AnswerDelta("partial"))
+                emit(ActivityEvent.Searching("question A"))
+                drain.await()
+                emit(ActivityEvent.Searching("stale"))
+                "A answer"
+            }
+        }
+
+        vm.send("question A")
+        assertTrue(started)
+        val chatA = store.summaries().single().id
+        val chatB = store.newChat()
+
+        vm.open(chatB)
+
+        assertEquals("", vm.state.value.answer)
+        assertEquals(emptyList<FeedItem>(), vm.state.value.feed)
+        assertEquals(emptyList<StoredMessage>(), vm.state.value.transcript)
+
+        drain.complete(Unit)
+
+        val state = vm.await { !it.isRunning }
+        assertEquals("", state.answer)
+        assertEquals(emptyList<FeedItem>(), state.feed)
+        assertEquals(emptyList<StoredMessage>(), state.transcript)
+        assertEquals(
+            listOf(StoredMessage("user", "question A"), StoredMessage("assistant", "A answer")),
+            store.messages(chatA),
+        )
+        assertEquals(emptyList<StoredMessage>(), store.messages(chatB))
+    }
+
+    @Test
     fun `attachment is stored and encoded for the turn and later history`() {
         val app = RuntimeEnvironment.getApplication()
         val bytes = byteArrayOf(1, 2, 3, 4, 5)

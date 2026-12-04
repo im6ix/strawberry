@@ -90,7 +90,14 @@ class ChatViewModel(
 
     fun open(chatId: Long) {
         this.chatId = chatId
-        _state.update { it.copy(transcript = store.messages(chatId)) }
+        _state.update {
+            it.copy(
+                transcript = store.messages(chatId),
+                answer = "",
+                feed = emptyList(),
+                assistRequest = null,
+            )
+        }
     }
 
     fun setModel(id: String) {
@@ -126,7 +133,7 @@ class ChatViewModel(
             var completed = false
             try {
                 val answer = newRunner(assist).run(model, turn, history) { event ->
-                    if (isActive) {
+                    if (isActive && chatId == chat) {
                         if (event is LoopEvent.ToolStarted) lastTool = event.name
                         _state.update { it.withEvent(event, lastTool) }
                     }
@@ -134,22 +141,38 @@ class ChatViewModel(
                 completed = true
                 store.saveMessage(chat, "assistant", answer)
                 _state.update {
-                    it.copy(
-                        isRunning = false,
-                        answer = answer,
-                        transcript = it.transcript + StoredMessage("assistant", answer),
-                    )
+                    if (chatId == chat) {
+                        it.copy(
+                            isRunning = false,
+                            answer = answer,
+                            transcript = it.transcript + StoredMessage("assistant", answer),
+                        )
+                    } else {
+                        it.copy(isRunning = false)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 completed = true
                 _state.update {
-                    it.copy(isRunning = false, feed = it.feed + FeedItem.Failed(e.message ?: "run failed"))
+                    it.copy(
+                        isRunning = false,
+                        feed = if (chatId == chat) {
+                            it.feed + FeedItem.Failed(e.message ?: "run failed")
+                        } else {
+                            it.feed
+                        },
+                    )
                 }
             } finally {
                 if (!completed) {
-                    _state.update { it.copy(isRunning = false, feed = it.feed + FeedItem.Aborted) }
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            feed = if (chatId == chat) it.feed + FeedItem.Aborted else it.feed,
+                        )
+                    }
                 }
             }
         }
