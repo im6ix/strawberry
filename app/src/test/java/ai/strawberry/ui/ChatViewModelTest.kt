@@ -357,6 +357,28 @@ class ChatViewModelTest {
         assertEquals(listOf(expected), histories[1].first().images)
     }
 
+    @Test
+    fun `deleteMessage removes the first stored match and updates the transcript`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "duplicate")
+        store.saveMessage(chat, "user", "duplicate")
+        store.saveMessage(chat, "assistant", "answer")
+        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+
+        vm.deleteMessage(chat, "user", "duplicate")
+
+        assertEquals(
+            listOf(StoredMessage("user", "duplicate"), StoredMessage("assistant", "answer")),
+            store.messages(chat),
+        )
+        assertEquals(
+            listOf(StoredMessage("user", "duplicate"), StoredMessage("assistant", "answer")),
+            vm.state.value.transcript,
+        )
+    }
+
     private fun ChatViewModel.await(predicate: (ChatUiState) -> Boolean): ChatUiState =
         runBlocking { withTimeout(5_000) { state.first(predicate) } }
 

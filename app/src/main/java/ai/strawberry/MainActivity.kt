@@ -28,6 +28,7 @@ import ai.strawberry.ui.theme.StrawberryTheme
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         val store = ChatStore(applicationContext)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -98,7 +100,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onSettings = { screen = Screen.Settings },
                         )
-                        Screen.Chat -> ChatScreen()
+                        Screen.Chat -> ChatScreen(
+                            vm = chatViewModel,
+                            onBack = { screen = Screen.Home },
+                            onNewChat = { chatViewModel.newChat() },
+                            onAssist = { screen = Screen.Assist },
+                        )
                         Screen.Assist -> AssistScreen()
                         Screen.Settings -> SettingsScreen()
                     }

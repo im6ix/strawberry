@@ -69,6 +69,15 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         writableDatabase.insertOrThrow("messages", null, values)
     }
 
+    /** Deletes only the lowest-id row matching the exact message; duplicate prompts keep their later copy. */
+    fun deleteMessage(chatId: Long, role: String, content: String) {
+        writableDatabase.execSQL(
+            "DELETE FROM messages WHERE id = (" +
+                "SELECT id FROM messages WHERE chat_id = ? AND role = ? AND content = ? ORDER BY id ASC LIMIT 1)",
+            arrayOf<Any>(chatId, role, content),
+        )
+    }
+
     fun messages(chatId: Long): List<StoredMessage> {
         val rows = readableDatabase.query(
             "messages",

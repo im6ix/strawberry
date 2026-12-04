@@ -63,6 +63,7 @@ data class ChatUiState(
     val answer: String = "",
     val transcript: List<StoredMessage> = emptyList(),
     val modelId: String = ModelCatalog.DEFAULT_MODEL,
+    val chatId: Long? = null,
 )
 
 /**
@@ -92,6 +93,7 @@ class ChatViewModel(
         this.chatId = chatId
         _state.update {
             it.copy(
+                chatId = chatId,
                 transcript = store.messages(chatId),
                 answer = "",
                 feed = emptyList(),
@@ -105,6 +107,7 @@ class ChatViewModel(
         chatId = null
         _state.update {
             it.copy(
+                chatId = null,
                 transcript = emptyList(),
                 answer = "",
                 feed = emptyList(),
@@ -139,7 +142,7 @@ class ChatViewModel(
             images = attachments.mapNotNull { ImageStore.base64(it.path) },
         )
         val model = _state.value.modelId
-        _state.update { it.copy(isRunning = true, answer = "", transcript = it.transcript + saved) }
+        _state.update { it.copy(chatId = chat, isRunning = true, answer = "", transcript = it.transcript + saved) }
 
         job = scope.launch {
             var lastTool = "tool"
@@ -195,6 +198,20 @@ class ChatViewModel(
         job?.cancel()
         assist.cancel()
         _state.update { it.copy(assistRequest = null) }
+    }
+
+    /** Removes exactly one stored row and drops the same row from the visible transcript. */
+    fun deleteMessage(chatId: Long, role: String, content: String) {
+        store.deleteMessage(chatId, role, content)
+        if (this.chatId != chatId) return
+        _state.update {
+            val index = it.transcript.indexOfFirst { row -> row.role == role && row.content == content }
+            if (index < 0) {
+                it
+            } else {
+                it.copy(transcript = it.transcript.filterIndexed { i, _ -> i != index })
+            }
+        }
     }
 
     fun onAssistTapped() = assist.onAssistTapped()

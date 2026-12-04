@@ -1,0 +1,261 @@
+package ai.strawberry.ui
+
+import ai.strawberry.agent.ActivityEvent
+import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.ToolResult
+import ai.strawberry.assist.AssistRequest
+import ai.strawberry.browse.AssistGateway
+import ai.strawberry.net.ChatMessage
+import ai.strawberry.store.ChatStore
+import ai.strawberry.ui.theme.StrawberryTheme
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ChatScreenTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun viewModel(
+        store: ChatStore = ChatStore(app),
+        assist: FakeAssist = FakeAssist(),
+        runner: (AssistGateway) -> AgentRunner,
+    ): ChatViewModel = ChatViewModel(store, runner, assist, scope)
+
+    private fun content(
+        vm: ChatViewModel,
+        onBack: () -> Unit = {},
+        onNewChat: () -> Unit = {},
+        onAssist: () -> Unit = {},
+    ) {
+        compose.setContent {
+            StrawberryTheme {
+                ChatScreen(vm, onBack = onBack, onNewChat = onNewChat, onAssist = onAssist)
+            }
+        }
+    }
+
+    @Test
+    fun `transcript renders user rows right aligned and answer as markdown`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "Compare mechanical keyboards")
+        store.saveMessage(chat, "assistant", "# Best options\n\nI compared current prices.")
+        store.saveMessage(chat, "tool", "hidden tool payload")
+        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+        content(vm)
+
+        compose.onNodeWithText("Compare mechanical keyboards").assertIsDisplayed()
+        compose.onNodeWithText("Best options").assertIsDisplayed()
+        compose.onNodeWithText("I compared current prices.").assertIsDisplayed()
+        compose.onNodeWithText("hidden tool payload").assertDoesNotExist()
+
+        val root = compose.onRoot().getUnclippedBoundsInRoot()
+        val user = compose.onNodeWithText("Compare mechanical keyboards").getUnclippedBoundsInRoot()
+        val answer = compose.onNodeWithText("I compared current prices.").getUnclippedBoundsInRoot()
+        assertTrue("user row hugs the right edge", user.right.value > root.right.value * 0.55f)
+        assertTrue("answer spans the full width", answer.left.value < root.right.value * 0.2f)
+    }
+
+    @Test
+    fun `running shows stage label pulsing dot and six segments`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(LoopEvent.ToolStarted("web_search", JSONObject().put("query", "keyboards")))
+                awaitCancellation()
+            }
+        }
+        vm.send("find keyboards")
+        content(vm)
+
+        compose.onNodeWithText("Searching the web").assertIsDisplayed()
+        compose.onNodeWithTag("stage-dot").assertIsDisplayed()
+        compose.onAllNodesWithTag("stage-segment").assertCountEquals(6)
+        compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
+    }
+
+    @Test
+    fun `feed renders tool rows counts and failures after a run`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Searching("best keyboards"))
+                emit(ActivityEvent.Visiting("https://a.example"))
+                emit(ActivityEvent.Visiting("https://b.example"))
+                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
+                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
+                emit(LoopEvent.ToolStarted("visit", JSONObject()))
+                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
+                emit(ActivityEvent.VisitFailed("https://bad.example", "HTTP 403"))
+                emit(LoopEvent.Done(2))
+                "Best options"
+            }
+        }
+        vm.send("find keyboards")
+        content(vm)
+
+        compose.onNodeWithText("Working").assertIsDisplayed()
+        compose.onNodeWithText("Searched the web").assertIsDisplayed()
+        compose.onNodeWithText("Opened pages").assertIsDisplayed()
+        compose.onNodeWithText("2 hits").assertIsDisplayed()
+        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("HTTP 403", substring = true))
+        compose.onNodeWithText("HTTP 403", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Finished"))
+        compose.onNodeWithText("Finished").assertIsDisplayed()
+    }
+
+    @Test
+    fun `stuck card taps assist`() {
+        val assist = FakeAssist()
+        var opened = 0
+        val vm = viewModel(assist = assist) { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Stuck("https://cf.example"))
+                awaitCancellation()
+            }
+        }
+        vm.send("open the page")
+        content(vm, onAssist = { opened++ })
+
+        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Tap to help"))
+        compose.onNodeWithText("Tap to help").performClick()
+
+        assertEquals(1, assist.tapped)
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun `composer send invokes the view model with the prompt`() {
+        val turns = mutableListOf<ChatMessage>()
+        val vm = viewModel { _ ->
+            AgentRunner { _, turn, _, _ ->
+                turns += turn
+                "ok"
+            }
+        }
+        content(vm)
+
+        compose.onNodeWithContentDescription("Message").performTextInput("find good keyboards")
+        compose.onNodeWithContentDescription("Send").performClick()
+
+        assertEquals(listOf("find good keyboards"), turns.map { it.content })
+    }
+
+    @Test
+    fun `stop shows the filled square and hides send`() {
+        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> awaitCancellation() } }
+        vm.send("go")
+        content(vm)
+
+        compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
+        compose.onNodeWithTag("stop-square", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send").assertDoesNotExist()
+    }
+
+    @Test
+    fun `long press opens the menu and delete only fires on confirm`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "Compare keyboards")
+        store.saveMessage(chat, "assistant", "Best options")
+        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+        content(vm)
+
+        compose.onNodeWithText("Compare keyboards").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+        compose.onNodeWithText("Copy").assertIsDisplayed()
+        compose.onNodeWithText("Share").assertIsDisplayed()
+
+        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Delete message?").assertIsDisplayed()
+        assertEquals("nothing deleted before confirmation", 2, store.messages(chat).size)
+
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(2, store.messages(chat).size)
+
+        compose.onNodeWithContentDescription("Message actions").performClick()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithContentDescription("Message").assertTextContains("Compare keyboards")
+
+        compose.onNodeWithContentDescription("Message actions").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Delete message?").assertIsDisplayed()
+        compose.onNodeWithText("Delete").performClick()
+
+        assertEquals(1, store.messages(chat).size)
+        assertEquals("Best options", store.messages(chat).single().content)
+        // The transcript row is gone; the copied prompt stays in the composer.
+        compose.onAllNodesWithText("Compare keyboards").assertCountEquals(1)
+    }
+
+    @Test
+    fun `header buttons invoke callbacks`() {
+        var backs = 0
+        var newChats = 0
+        val vm = viewModel { AgentRunner { _, _, _, _ -> "unused" } }
+        content(vm, onBack = { backs++ }, onNewChat = { newChats++ })
+
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("New chat").performClick()
+
+        assertEquals(1, backs)
+        assertEquals(1, newChats)
+    }
+
+    private class FakeAssist : AssistSession {
+        private val _pending = MutableStateFlow<AssistRequest?>(null)
+        override val pending: StateFlow<AssistRequest?> = _pending
+        var tapped = 0
+
+        override suspend fun request(url: String): Boolean = false
+
+        override fun onAssistTapped() {
+            tapped++
+        }
+
+        override fun cancel() = Unit
+    }
+}

@@ -118,6 +118,25 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `deleteMessage removes the first matching row by ascending id`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "duplicate prompt")
+        store.saveMessage(chat, "user", "duplicate prompt")
+        store.saveMessage(chat, "assistant", "duplicate prompt")
+
+        store.deleteMessage(chat, "user", "duplicate prompt")
+
+        assertEquals(
+            listOf(
+                StoredMessage("user", "duplicate prompt"),
+                StoredMessage("assistant", "duplicate prompt"),
+            ),
+            store.messages(chat),
+        )
+    }
+
+    @Test
     fun `clearAll removes chats and messages`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
