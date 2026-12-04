@@ -65,7 +65,7 @@ class ChatViewModelTest {
         val assist = FakeAssist()
         val args = JSONObject().put("url", "https://a.example")
         val vm = viewModel(assist) { _ ->
-            AgentRunner { _, emit ->
+            AgentRunner { _, _, _, emit ->
                 emit(LoopEvent.AnswerDelta("Rust "))
                 emit(ActivityEvent.Searching("rust headless"))
                 emit(LoopEvent.AnswerDelta("browsers"))
@@ -107,7 +107,7 @@ class ChatViewModelTest {
     fun `stop aborts and feed shows aborted`() {
         val assist = FakeAssist()
         val vm = viewModel(assist) { gateway ->
-            AgentRunner { _, emit ->
+            AgentRunner { _, _, _, emit ->
                 emit(ActivityEvent.Searching("rust browsers"))
                 gateway.request(url)
                 awaitCancellation()
@@ -131,7 +131,7 @@ class ChatViewModelTest {
     fun `assist request suspends and tap resumes`() {
         val assist = FakeAssist()
         val vm = viewModel(assist) { gateway ->
-            AgentRunner { _, emit ->
+            AgentRunner { _, _, _, emit ->
                 if (gateway.request(url)) emit(ActivityEvent.Resumed(url))
                 "cleared the wall"
             }
@@ -154,8 +154,8 @@ class ChatViewModelTest {
     fun `step cap forces done`() {
         val client = AlwaysToolClient()
         val vm = viewModel { _ ->
-            AgentRunner { prompt, emit ->
-                AgentLoop(client, ToolRegistry(listOf(EchoTool()))).run(prompt, "test-model", emit)
+            AgentRunner { _, turn, history, emit ->
+                AgentLoop(client, ToolRegistry(listOf(EchoTool()))).run("test-model", turn, history, emit)
             }
         }
 
@@ -174,7 +174,7 @@ class ChatViewModelTest {
         var built = 0
         val vm = viewModel { _ ->
             built++
-            AgentRunner { _, _ -> "ok" }
+            AgentRunner { _, _, _, _ -> "ok" }
         }
 
         vm.send("one")

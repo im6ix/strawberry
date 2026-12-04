@@ -17,6 +17,9 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,13 +69,20 @@ class AgentLoopTest {
     private fun runLoop(
         client: GoApiClient,
         registry: ToolRegistry = ToolRegistry(emptyList()),
-        prompt: String = "find reviews",
+        turn: ChatMessage = ChatMessage("user", "find reviews"),
+        history: List<ChatMessage> = emptyList(),
         events: MutableList<LoopEvent> = mutableListOf(),
         maxToolCalls: Int = 20,
         cache: PageCache = PageCache(),
     ): String = runSuspending {
-        AgentLoop(client, registry, maxToolCalls, cache).run(prompt, "test-model") { events += it }
+        AgentLoop(client, registry, maxToolCalls, cache).run("test-model", turn, history) { events += it }
     }
+
+    private fun fixture(name: String): String =
+        checkNotNull(javaClass.classLoader!!.getResource("stream/$name")) { "missing fixture $name" }.readText()
+
+    private fun imageUrl(content: JSONArray, index: Int): String =
+        content.getJSONObject(index).getJSONObject("image_url").getString("url")
 
     @Test
     fun `dispatches tool call and loops with result`() {
@@ -225,6 +235,98 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `history sits between system prompt and new turn in order`() {
+        val client = FakeClient { _, _ -> ChatResult("ok", emptyList()) }
+
+        runLoop(
+            client,
+            history = listOf(ChatMessage("user", "earlier"), ChatMessage("assistant", "answer")),
+            turn = ChatMessage("user", "follow-up"),
+        )
+
+        assertEquals(
+            listOf(
+                ChatMessage("system", SystemPrompt.text),
+                ChatMessage("user", "earlier"),
+                ChatMessage("assistant", "answer"),
+                ChatMessage("user", "follow-up"),
+            ),
+            client.requests.single().messages,
+        )
+    }
+
+    @Test
+    fun `no history keeps system and turn only`() {
+        val client = FakeClient { _, _ -> ChatResult("ok", emptyList()) }
+
+        runLoop(client, turn = ChatMessage("user", "find reviews"))
+
+        assertEquals(
+            listOf(ChatMessage("system", SystemPrompt.text), ChatMessage("user", "find reviews")),
+            client.requests.single().messages,
+        )
+    }
+
+    @Test
+    fun `turn images encode as multimodal parts`() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(fixture("text.sse")),
+            )
+            val client = GoApiClient(server.url("/v1/chat/completions").toString(), "test-key")
+
+            runLoop(client, turn = ChatMessage("user", "look at this", images = listOf("AAAA", "BBBB")))
+
+            val content = JSONObject(server.takeRequest().body.readUtf8())
+                .getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+            assertEquals(3, content.length())
+            assertEquals("text", content.getJSONObject(0).getString("type"))
+            assertEquals("look at this", content.getJSONObject(0).getString("text"))
+            assertEquals("data:image/jpeg;base64,AAAA", imageUrl(content, 1))
+            assertEquals("data:image/jpeg;base64,BBBB", imageUrl(content, 2))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `history images encode as multimodal parts`() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(fixture("text.sse")),
+            )
+            val client = GoApiClient(server.url("/v1/chat/completions").toString(), "test-key")
+
+            runLoop(
+                client,
+                turn = ChatMessage("user", "and this?"),
+                history = listOf(
+                    ChatMessage("user", "earlier", images = listOf("CCCC")),
+                    ChatMessage("assistant", "answer"),
+                ),
+            )
+
+            val messages = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages")
+            val historyContent = messages.getJSONObject(1).getJSONArray("content")
+            assertEquals(2, historyContent.length())
+            assertEquals("text", historyContent.getJSONObject(0).getString("type"))
+            assertEquals("earlier", historyContent.getJSONObject(0).getString("text"))
+            assertEquals("data:image/jpeg;base64,CCCC", imageUrl(historyContent, 1))
+            assertEquals("and this?", messages.getJSONObject(3).getString("content"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `cancellation during tool execution terminates the loop`() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val tool = FakeTool("visit") { _, _ ->
@@ -237,7 +339,7 @@ class AgentLoopTest {
         val events = mutableListOf<LoopEvent>()
 
         val job = launch {
-            AgentLoop(client, ToolRegistry(listOf(tool))).run("find reviews", "test-model") { events += it }
+            AgentLoop(client, ToolRegistry(listOf(tool))).run("test-model", ChatMessage("user", "find reviews"), emptyList()) { events += it }
         }
         started.await()
         job.cancel()

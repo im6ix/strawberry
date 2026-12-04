@@ -15,11 +15,15 @@ class AgentLoop(
     private val cache: PageCache = PageCache(),
 ) {
 
-    suspend fun run(prompt: String, model: String, emit: (LoopEvent) -> Unit): String {
-        val messages = mutableListOf(
-            ChatMessage("system", SystemPrompt.text),
-            ChatMessage("user", prompt),
-        )
+    suspend fun run(
+        model: String,
+        turn: ChatMessage,
+        history: List<ChatMessage>,
+        emit: (LoopEvent) -> Unit,
+    ): String {
+        val messages = mutableListOf(ChatMessage("system", SystemPrompt.text))
+        messages += history
+        messages += turn
         val ctx = RunContext(cache) { emit(it) }
         var executed = 0
         var lastText = ""

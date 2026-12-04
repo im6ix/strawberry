@@ -4,6 +4,8 @@ import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.LoopEvent
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
+import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.ChatStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +22,12 @@ import org.json.JSONObject
 
 /** One agent-loop invocation. The factory is called per send, so every run gets a fresh loop + cache. */
 fun interface AgentRunner {
-    suspend fun run(prompt: String, emit: (LoopEvent) -> Unit): String
+    suspend fun run(
+        model: String,
+        turn: ChatMessage,
+        history: List<ChatMessage>,
+        emit: (LoopEvent) -> Unit,
+    ): String
 }
 
 /** The ViewModel's window onto AssistCoordinator (T10); T12 adapts the real coordinator. */
@@ -85,7 +92,12 @@ class ChatViewModel(
             var lastTool = "tool"
             var completed = false
             try {
-                val answer = newRunner(assist).run(prompt) { event ->
+                // Task 5 replaces the empty history + default model placeholders with the chat's own.
+                val answer = newRunner(assist).run(
+                    ModelCatalog.DEFAULT_MODEL,
+                    ChatMessage("user", prompt),
+                    emptyList(),
+                ) { event ->
                     if (isActive) {
                         if (event is LoopEvent.ToolStarted) lastTool = event.name
                         _state.update { it.withEvent(event, lastTool) }
