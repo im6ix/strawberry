@@ -1,8 +1,9 @@
 package ai.strawberry.store
 
-import ai.strawberry.net.ChatMessage
+import android.database.sqlite.SQLiteDatabase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,8 +24,8 @@ class ChatStoreTest {
 
         assertEquals(
             listOf(
-                ChatMessage("user", "find rust headless browsers"),
-                ChatMessage("assistant", "Here are three candidates."),
+                StoredMessage("user", "find rust headless browsers"),
+                StoredMessage("assistant", "Here are three candidates."),
             ),
             store.messages(chat),
         )
@@ -39,8 +40,8 @@ class ChatStoreTest {
         store.saveMessage(first, "user", "one")
         store.saveMessage(second, "user", "two")
 
-        assertEquals(listOf(ChatMessage("user", "one")), store.messages(first))
-        assertEquals(listOf(ChatMessage("user", "two")), store.messages(second))
+        assertEquals(listOf(StoredMessage("user", "one")), store.messages(first))
+        assertEquals(listOf(StoredMessage("user", "two")), store.messages(second))
     }
 
     @Test
@@ -48,5 +49,84 @@ class ChatStoreTest {
         val store = ChatStore(RuntimeEnvironment.getApplication())
 
         assertNotEquals(store.newChat(), store.newChat())
+    }
+
+    @Test
+    fun `messages round-trip attachments`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+
+        store.saveMessage(chat, "user", "describe", "/tmp/cat.jpg", "image/jpeg")
+        store.saveMessage(chat, "assistant", "A cat.")
+
+        assertEquals(
+            listOf(
+                StoredMessage("user", "describe", "/tmp/cat.jpg", "image/jpeg"),
+                StoredMessage("assistant", "A cat."),
+            ),
+            store.messages(chat),
+        )
+    }
+
+    @Test
+    fun `v1 database migrates to v2 and keeps rows`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        val dbFile = app.getDatabasePath("strawberry.db")
+        dbFile.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v1 ->
+            v1.execSQL("CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL)")
+            v1.execSQL(
+                "CREATE TABLE messages (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "chat_id INTEGER NOT NULL, " +
+                    "role TEXT NOT NULL, " +
+                    "content TEXT NOT NULL)",
+            )
+            v1.execSQL("INSERT INTO chats (id, created_at) VALUES (1, 42)")
+            v1.execSQL("INSERT INTO messages (chat_id, role, content) VALUES (1, 'user', 'legacy question')")
+            v1.version = 1
+        }
+
+        val store = ChatStore(app)
+
+        assertEquals(listOf(StoredMessage("user", "legacy question")), store.messages(1))
+    }
+
+    @Test
+    fun `summaries derive title preview answered and source count newest first`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val older = store.newChat()
+        store.saveMessage(older, "user", "find http://example.com and https://a.dev pages")
+        store.saveMessage(older, "assistant", "Try https://one.example and https://two.example")
+        store.saveMessage(older, "assistant", "Final https://three.example")
+        val newer = store.newChat()
+        store.saveMessage(newer, "user", "just asking")
+
+        val summaries = store.summaries()
+
+        assertEquals(listOf(newer, older), summaries.map { it.id })
+        assertEquals("just asking", summaries[0].title)
+        assertEquals("", summaries[0].preview)
+        assertEquals(0, summaries[0].sourceCount)
+        assertTrue(!summaries[0].answered)
+        assertEquals("find http://example.com and https://a.dev pages", summaries[1].title)
+        assertEquals("Final https://three.example", summaries[1].preview)
+        assertEquals(3, summaries[1].sourceCount)
+        assertTrue(summaries[1].answered)
+        assertTrue(summaries[0].createdAt >= summaries[1].createdAt)
+    }
+
+    @Test
+    fun `clearAll removes chats and messages`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "hi")
+        store.saveMessage(chat, "assistant", "hello")
+
+        store.clearAll()
+
+        assertEquals(emptyList<StoredMessage>(), store.messages(chat))
+        assertEquals(emptyList<ChatSummary>(), store.summaries())
     }
 }
