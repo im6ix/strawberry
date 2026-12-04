@@ -75,9 +75,10 @@ class ChatViewModel(
     private val newRunner: (AssistGateway) -> AgentRunner,
     private val assist: AssistSession,
     private val scope: CoroutineScope = MainScope(),
+    private val defaultModel: () -> String = { ModelCatalog.DEFAULT_MODEL },
 ) {
 
-    private val _state = MutableStateFlow(ChatUiState())
+    private val _state = MutableStateFlow(ChatUiState(modelId = defaultModel()))
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var job: Job? = null
@@ -102,7 +103,7 @@ class ChatViewModel(
         }
     }
 
-    /** Starts a fresh chat without touching a run already in flight. */
+    /** Starts a fresh chat from the stored default model without touching a run already in flight. */
     fun newChat() {
         chatId = null
         _state.update {
@@ -112,6 +113,7 @@ class ChatViewModel(
                 answer = "",
                 feed = emptyList(),
                 assistRequest = null,
+                modelId = defaultModel(),
             )
         }
     }

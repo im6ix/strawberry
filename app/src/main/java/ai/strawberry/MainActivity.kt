@@ -9,6 +9,7 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.KeystoreKeyProvider
 import ai.strawberry.settings.SecurePrefs
@@ -82,6 +83,9 @@ class MainActivity : ComponentActivity() {
                 AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
             },
             assist = AssistSessionImpl(engine, coordinator),
+            defaultModel = {
+                prefs.getString("default_model", null) ?: ModelCatalog.DEFAULT_MODEL
+            },
         )
         chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
         settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope)

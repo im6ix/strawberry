@@ -13,6 +13,7 @@ import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.ChatStore
@@ -58,12 +59,14 @@ class ChatViewModelTest {
     private fun viewModel(
         assist: AssistSession = FakeAssist(),
         store: ChatStore = ChatStore(RuntimeEnvironment.getApplication()),
+        defaultModel: () -> String = { ModelCatalog.DEFAULT_MODEL },
         runner: (AssistGateway) -> AgentRunner,
     ): ChatViewModel = ChatViewModel(
         store = store,
         newRunner = runner,
         assist = assist,
         scope = scope,
+        defaultModel = defaultModel,
     )
 
     @Test
@@ -396,6 +399,28 @@ class ChatViewModelTest {
 
         vm.send("two")
         assertEquals(listOf(FeedItem.Searching("query 2")), vm.state.value.feed)
+    }
+
+    @Test
+    fun `stored default model seeds the session and new chats`() {
+        val models = mutableListOf<String>()
+        val vm = viewModel(defaultModel = { "kimi-k3" }) { _ ->
+            AgentRunner { model, _, _, _ ->
+                models += model
+                "ok"
+            }
+        }
+
+        assertEquals("kimi-k3", vm.state.value.modelId)
+
+        vm.setModel("glm-5.3")
+        assertEquals("glm-5.3", vm.state.value.modelId)
+
+        vm.newChat()
+        assertEquals("kimi-k3", vm.state.value.modelId)
+
+        vm.send("fresh chat")
+        assertEquals(listOf("kimi-k3"), models)
     }
 
     @Test
