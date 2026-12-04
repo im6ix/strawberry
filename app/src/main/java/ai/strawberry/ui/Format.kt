@@ -1,20 +1,34 @@
 package ai.strawberry.ui
 
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** Compact relative label for the conversation list: now / 4 min / 21:14 / Mon / Aug 3. */
-fun relativeTime(time: Long): String {
-    val diff = System.currentTimeMillis() - time
+/** Compact relative label for the conversation list: now / 2m ago / 21:14 / Yesterday / Mon / Aug 3. */
+fun relativeTime(time: Long, now: Long = System.currentTimeMillis()): String {
+    val diff = now - time
+    val nowCalendar = Calendar.getInstance().apply { timeInMillis = now }
+    val timeCalendar = Calendar.getInstance().apply { timeInMillis = time }
+    val yesterday = Calendar.getInstance().apply {
+        timeInMillis = now
+        add(Calendar.DAY_OF_YEAR, -1)
+    }
     return when {
         diff < 60_000 -> "now"
-        diff < 3_600_000 -> "${diff / 60_000} min"
-        diff < 86_400_000 -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(time))
+        diff < 3_600_000 -> "${diff / 60_000}m ago"
+        nowCalendar.isSameDayAs(timeCalendar) ->
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(time))
+        yesterday.isSameDayAs(timeCalendar) -> "Yesterday"
         diff < 604_800_000 -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(time))
         else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(time))
     }
 }
+
+private fun Calendar.isSameDayAs(other: Calendar): Boolean =
+    get(Calendar.ERA) == other.get(Calendar.ERA) &&
+        get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
+        get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
 
 /** Clock label used by the in-chat separators, e.g. 8:19PM. */
 fun clockTime(time: Long): String =
