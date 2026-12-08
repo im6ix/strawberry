@@ -64,4 +64,103 @@ class MarkdownTextTest {
             },
         )
     }
+
+    @Test
+    fun `pipe table parses to a table block`() {
+        val table = parseMarkdown(
+            """
+            | Model | Score |
+            | --- | --- |
+            | GLM-5.3 | 9 |
+            | Kimi K3 | 8 |
+            """.trimIndent(),
+            codeBg,
+            link,
+        ).single() as MdBlock.Table
+
+        assertEquals(listOf("Model", "Score"), table.headers.map { it.text })
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("GLM-5.3", "9"), table.rows[0].map { it.text })
+        assertEquals(listOf("Kimi K3", "8"), table.rows[1].map { it.text })
+    }
+
+    @Test
+    fun `alignment row sets per-column alignment`() {
+        val table = parseMarkdown(
+            """
+            | Left | Right | Center |
+            | :--- | ---: | :---: |
+            | a | b | c |
+            """.trimIndent(),
+            codeBg,
+            link,
+        ).single() as MdBlock.Table
+
+        assertEquals(
+            listOf(TableAlign.Left, TableAlign.Right, TableAlign.Center),
+            table.alignments,
+        )
+    }
+
+    @Test
+    fun `table stops at a plain line and the rest stays a paragraph`() {
+        val blocks = parseMarkdown(
+            """
+            | A | B |
+            | --- | --- |
+            | 1 | 2 |
+            Sums up the comparison.
+            """.trimIndent(),
+            codeBg,
+            link,
+        )
+
+        assertEquals(2, blocks.size)
+        val table = blocks[0] as MdBlock.Table
+        assertEquals(1, table.rows.size)
+        assertEquals("Sums up the comparison.", (blocks[1] as MdBlock.Paragraph).text.text)
+    }
+
+    @Test
+    fun `pipe line without a delimiter row stays a paragraph`() {
+        val paragraph = parseMarkdown("a | b | c", codeBg, link).single() as MdBlock.Paragraph
+
+        assertEquals("a | b | c", paragraph.text.text)
+    }
+
+    @Test
+    fun `table cells carry inline styles and links`() {
+        val table = parseMarkdown(
+            """
+            | Source | Verdict |
+            | --- | --- |
+            | **Best** | [review](https://example.com/r) |
+            """.trimIndent(),
+            codeBg,
+            link,
+        ).single() as MdBlock.Table
+
+        val cell = table.rows[0][1]
+        assertEquals("review", cell.text)
+        assertTrue(cell.getLinkAnnotations(0, cell.length).isNotEmpty())
+        assertTrue(table.rows[0][0].spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+    }
+
+    @Test
+    fun `ragged table rows are padded and clamped to the header`() {
+        val table = parseMarkdown(
+            """
+            | A | B | C |
+            | --- | --- | --- |
+            | one |
+            | x | y | z | extra |
+            """.trimIndent(),
+            codeBg,
+            link,
+        ).single() as MdBlock.Table
+
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("one", "", ""), table.rows[0].map { it.text })
+        assertEquals(listOf("x", "y", "z"), table.rows[1].map { it.text })
+    }
 }

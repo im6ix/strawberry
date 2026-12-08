@@ -44,8 +44,15 @@ sealed interface MdBlock {
     data class Numbered(val level: Int, val index: Int, val text: AnnotatedString) : MdBlock
     data class Quote(val text: AnnotatedString) : MdBlock
     data class Code(val language: String?, val code: String) : MdBlock
+    data class Table(
+        val headers: List<AnnotatedString>,
+        val alignments: List<TableAlign?>,
+        val rows: List<List<AnnotatedString>>,
+    ) : MdBlock
     data object Rule : MdBlock
 }
+
+enum class TableAlign { Left, Center, Right }
 
 private val HEADING = Regex("""^[ \t]{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$""")
 private val BULLET = Regex("""^([ \t]*)([-*+•])[ \t]+(.*)$""")
@@ -127,6 +134,58 @@ private fun isParagraphBreak(line: String): Boolean {
 }
 
 /**
+ * A GFM table row split into cells: optional edge pipes, cells separated by `|`.
+ */
+private fun splitRow(line: String): List<String> = line.trim().trim('|').split('|').map { it.trim() }
+
+/**
+ * A GFM delimiter row (`| --- | :---: | ---: |`) mapped to per-column alignment.
+ * Null when the line is not a delimiter row. Single-column shapes are rejected so
+ * ordinary piped prose never turns into a table.
+ */
+private fun delimiterRow(line: String?): List<TableAlign?>? {
+    if (line == null || !line.contains('|')) return null
+    val cells = splitRow(line)
+    if (cells.size < 2) return null
+    return cells.map { cell ->
+        val t = cell.trim()
+        if (!Regex(":?-{3,}:?").matches(t)) return null
+        when {
+            t.startsWith(":") && t.endsWith(":") -> TableAlign.Center
+            t.endsWith(":") -> TableAlign.Right
+            t.startsWith(":") -> TableAlign.Left
+            else -> null
+        }
+    }
+}
+
+/**
+ * Consumes a table: header line, delimiter line, then body rows while they carry pipes.
+ * Ragged rows are padded and clamped to the header's width.
+ */
+private fun parseTable(
+    lines: List<String>,
+    start: Int,
+    out: MutableList<MdBlock>,
+    codeBg: Color,
+    link: Color,
+): Int {
+    val width = delimiterRow(lines[start + 1])!!.size
+    val alignments = delimiterRow(lines[start + 1])!!
+    val headers = List(width) { idx -> annotate(splitRow(lines[start]).getOrElse(idx) { "" }, codeBg, link) }
+    val rows = ArrayList<List<AnnotatedString>>()
+    var i = start + 2
+    while (i < lines.size) {
+        val line = lines[i]
+        if (line.isBlank() || !line.contains('|') || isBlockStart(line)) break
+        rows += List(width) { idx -> annotate(splitRow(line).getOrElse(idx) { "" }, codeBg, link) }
+        i++
+    }
+    out.add(MdBlock.Table(headers, alignments, rows))
+    return i
+}
+
+/**
  * Parses the Markdown flavours models actually emit. The parser is deliberately
  * line based: a heading is always one block, lists stop when a non-list line
  * appears, and fenced code is copied verbatim. Previously headings swallowed
@@ -199,6 +258,11 @@ internal fun parseMarkdown(text: String, codeBg: Color, link: Color): List<MdBlo
 
         if (BULLET.matchEntire(line) != null || NUMBERED.matchEntire(line) != null) {
             i = parseList(lines, i, out, codeBg, link)
+            continue
+        }
+
+        if (line.contains('|') && delimiterRow(lines.getOrNull(i + 1)) != null) {
+            i = parseTable(lines, i, out, codeBg, link)
             continue
         }
 
@@ -474,6 +538,55 @@ fun MarkdownText(
                     }
                 }
 
+                is MdBlock.Table -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surface),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(scheme.surfaceContainerHigh),
+                    ) {
+                        block.headers.forEachIndexed { idx, header ->
+                            Text(
+                                text = header,
+                                color = scheme.onSurface,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = block.alignments[idx].toTextAlign(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    block.rows.forEach { row ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(scheme.outlineVariant),
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            row.forEachIndexed { idx, cell ->
+                                Text(
+                                    text = cell,
+                                    color = scheme.onSurface,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    textAlign = block.alignments[idx].toTextAlign(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 MdBlock.Rule -> Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -490,4 +603,10 @@ private fun bulletMarker(level: Int, original: String): String = when {
     level % 3 == 0 -> "•"
     level % 3 == 1 -> "◦"
     else -> "▪"
+}
+
+private fun TableAlign?.toTextAlign(): androidx.compose.ui.text.style.TextAlign = when (this) {
+    TableAlign.Center -> androidx.compose.ui.text.style.TextAlign.Center
+    TableAlign.Right -> androidx.compose.ui.text.style.TextAlign.End
+    else -> androidx.compose.ui.text.style.TextAlign.Start
 }
