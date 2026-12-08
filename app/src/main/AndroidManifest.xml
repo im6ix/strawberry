@@ -3,10 +3,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <application android:label="Strawberry">
+    <!-- Chat history and copied images stay on-device: no cloud backup or device transfer. -->
+    <application
+        android:label="Strawberry"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:theme="@style/Theme.Strawberry">
+        <!-- v1 is portrait-locked: rotation would rebuild the graph and lose a live run. -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

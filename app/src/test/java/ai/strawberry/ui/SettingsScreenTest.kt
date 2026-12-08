@@ -66,7 +66,7 @@ class SettingsScreenTest {
         scope.cancel()
     }
 
-    private fun viewModel() = SettingsViewModel(prefs, secure, store, scope)
+    private fun viewModel() = SettingsViewModel(prefs, secure, store, scope, app)
 
     private fun content(vm: SettingsViewModel, onBack: () -> Unit = {}) {
         compose.setContent {

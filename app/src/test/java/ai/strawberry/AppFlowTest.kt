@@ -6,6 +6,9 @@ import ai.strawberry.ui.ChatUiState
 import ai.strawberry.ui.ChatViewModel
 import ai.strawberry.ui.FeedItem
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.util.TypedValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -135,6 +138,28 @@ class AppFlowTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Chat").assertIsDisplayed()
         assertTrue(vm.state.value.isRunning)
+    }
+
+    @Test
+    fun `system back from chat returns home`() {
+        compose.onNodeWithText("+ New chat").performClick()
+        compose.onNodeWithText("Chat").assertIsDisplayed()
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+        compose.onNodeWithText("RECENT CHATS").assertIsDisplayed()
+    }
+
+    @Test
+    fun `manifest locks portrait, disables backup, and uses the dark app theme`() {
+        val activity = compose.activity
+        val info = activity.packageManager.getActivityInfo(activity.componentName, 0)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, info.screenOrientation)
+        assertEquals(0, activity.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+
+        val background = TypedValue()
+        assertTrue(activity.theme.resolveAttribute(android.R.attr.windowBackground, background, true))
+        assertEquals(0xFF121311.toInt(), background.data)
     }
 
     private fun MainActivity.chatViewModel(): ChatViewModel {

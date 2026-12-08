@@ -7,6 +7,7 @@ import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.StoredMessage
 import ai.strawberry.ui.theme.StrawberryTheme
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -368,6 +371,10 @@ class ChatScreenTest {
         compose.onNodeWithText("Copy").assertIsDisplayed()
         compose.onNodeWithText("Share").assertIsDisplayed()
 
+        val actions = compose.onNodeWithContentDescription("Message actions").getUnclippedBoundsInRoot()
+        assertTrue("actions target is 48dp wide", actions.right.value - actions.left.value >= 48f)
+        assertTrue("actions target is 48dp tall", actions.bottom.value - actions.top.value >= 48f)
+
         compose.onNodeWithText("Delete").performClick()
         compose.onNodeWithText("Delete message?").assertIsDisplayed()
         assertEquals("nothing deleted before confirmation", 2, store.messages(chat).size)
@@ -404,10 +411,92 @@ class ChatScreenTest {
         assertEquals(1, newChats)
     }
 
+    @Test
+    fun `vision warning covers stored images but respects vision models`() {
+        val stored = listOf(StoredMessage("user", "photo", "/tmp/a.jpg", "image/jpeg"))
+        val textOnly = listOf(StoredMessage("user", "text"))
+
+        assertFalse(needsVisionWarning(null, textOnly, "deepseek-v4-flash"))
+        assertTrue(needsVisionWarning(null, stored, "deepseek-v4-flash"))
+        assertFalse(needsVisionWarning(null, stored, "gpt-5.6-luna"))
+        assertTrue(
+            needsVisionWarning(
+                StoredAttachment("/tmp/b.jpg", "image/jpeg"),
+                textOnly,
+                "deepseek-v4-flash",
+            ),
+        )
+    }
+
+    @Test
+    fun `history images trigger the vision warning before a text-only send`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        val image = File(app.filesDir, "history-${System.nanoTime()}.jpg")
+        image.writeBytes(byteArrayOf(1, 2, 3))
+        store.saveMessage(chat, "user", "earlier photo", image.absolutePath, "image/jpeg")
+        val turns = mutableListOf<ChatMessage>()
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, turn, _, _ ->
+                turns += turn
+                "ok"
+            }
+        }
+        vm.open(chat)
+        vm.setModel("deepseek-v4-flash")
+        content(vm)
+
+        compose.onNodeWithContentDescription("Message").performTextInput("what is this?")
+        compose.onNodeWithContentDescription("Send").performClick()
+
+        compose.onNodeWithText("Send anyway?", substring = true).assertIsDisplayed()
+        assertTrue("nothing sent before the heads-up", turns.isEmpty())
+
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf("what is this?"), turns.map { it.content })
+    }
+
+    @Test
+    fun `pending assist banner survives a chat switch and opens assist`() {
+        val store = ChatStore(app)
+        val stuckChat = store.newChat()
+        store.saveMessage(stuckChat, "user", "stuck page")
+        val assist = FakeAssist()
+        var opened = 0
+        val vm = viewModel(store = store, assist = assist) {
+            AgentRunner { _, _, _, _ -> "unused" }
+        }
+        vm.open(stuckChat)
+        assist.push(AssistRequest("https://cf.example"))
+        vm.open(store.newChat())
+        content(vm, onAssist = { opened++ })
+
+        compose.onNodeWithTag("assist-banner").assertIsDisplayed()
+        compose.onNodeWithTag("assist-banner").performClick()
+
+        assertEquals(1, opened)
+        assertEquals(1, assist.tapped)
+    }
+
+    @Test
+    fun `long drafts scroll inside the composer and keep Send visible`() {
+        val vm = viewModel { AgentRunner { _, _, _, _ -> "ok" } }
+        content(vm)
+
+        compose.onNodeWithContentDescription("Message")
+            .performTextInput((1..120).joinToString("\n") { "line $it" })
+
+        compose.onNodeWithContentDescription("Send").assertIsDisplayed()
+    }
+
     private class FakeAssist : AssistSession {
         private val _pending = MutableStateFlow<AssistRequest?>(null)
         override val pending: StateFlow<AssistRequest?> = _pending
         var tapped = 0
+
+        fun push(request: AssistRequest?) {
+            _pending.value = request
+        }
 
         override suspend fun request(url: String): Boolean = false
 

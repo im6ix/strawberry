@@ -82,7 +82,12 @@ class ChatViewModel(
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var job: Job? = null
-    private var chatId: Long? = null
+
+    // Read on OkHttp's dispatcher thread from the stream callback; written on main.
+    @Volatile private var chatId: Long? = null
+
+    // Bumped by send/stop so a run's late completion (or finally) cannot overwrite a newer run.
+    private var runGeneration = 0
 
     init {
         scope.launch {
@@ -103,7 +108,6 @@ class ChatViewModel(
                 transcript = store.messages(chatId),
                 answer = "",
                 feed = emptyList(),
-                assistRequest = null,
             )
         }
     }
@@ -117,7 +121,6 @@ class ChatViewModel(
                 transcript = emptyList(),
                 answer = "",
                 feed = emptyList(),
-                assistRequest = null,
                 modelId = defaultModel(),
             )
         }
@@ -149,6 +152,7 @@ class ChatViewModel(
             images = attachments.mapNotNull { ImageStore.base64(it.path) },
         )
         val model = _state.value.modelId
+        val generation = ++runGeneration
         _state.update {
             it.copy(
                 chatId = chat,
@@ -170,34 +174,38 @@ class ChatViewModel(
                     }
                 }
                 completed = true
-                store.saveMessage(chat, "assistant", answer)
-                _state.update {
-                    if (chatId == chat) {
-                        it.copy(
-                            isRunning = false,
-                            answer = answer,
-                            transcript = it.transcript + StoredMessage("assistant", answer),
-                        )
-                    } else {
-                        it.copy(isRunning = false)
+                if (generation == runGeneration) {
+                    store.saveMessage(chat, "assistant", answer)
+                    _state.update {
+                        if (chatId == chat) {
+                            it.copy(
+                                isRunning = false,
+                                answer = answer,
+                                transcript = it.transcript + StoredMessage("assistant", answer),
+                            )
+                        } else {
+                            it.copy(isRunning = false)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 completed = true
-                _state.update {
-                    it.copy(
-                        isRunning = false,
-                        feed = if (chatId == chat) {
-                            it.feed + FeedItem.Failed(e.message ?: "run failed")
-                        } else {
-                            it.feed
-                        },
-                    )
+                if (generation == runGeneration) {
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            feed = if (chatId == chat) {
+                                it.feed + FeedItem.Failed(e.message ?: "run failed")
+                            } else {
+                                it.feed
+                            },
+                        )
+                    }
                 }
             } finally {
-                if (!completed) {
+                if (!completed && generation == runGeneration && _state.value.isRunning) {
                     _state.update {
                         it.copy(
                             isRunning = false,
@@ -209,15 +217,30 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Stops the run immediately: the UI stops and shows Aborted even if the HTTP call takes a
+     * moment to unwind. The cancelled run's late completion is fenced off by [runGeneration].
+     */
     fun stop() {
+        runGeneration++
         job?.cancel()
         assist.cancel()
-        _state.update { it.copy(assistRequest = null) }
+        _state.update {
+            if (it.isRunning) {
+                it.copy(isRunning = false, feed = it.feed + FeedItem.Aborted, assistRequest = null)
+            } else {
+                it.copy(assistRequest = null)
+            }
+        }
     }
 
-    /** Removes exactly one stored row and drops the same row from the visible transcript. */
+    /** Removes exactly one stored row, its copied image, and the same row from the visible transcript. */
     fun deleteMessage(chatId: Long, role: String, content: String) {
+        val attachment = store.messages(chatId)
+            .firstOrNull { row -> row.role == role && row.content == content }
+            ?.attachmentPath
         store.deleteMessage(chatId, role, content)
+        attachment?.let(ImageStore::delete)
         if (this.chatId != chatId) return
         _state.update {
             val index = it.transcript.indexOfFirst { row -> row.role == role && row.content == content }

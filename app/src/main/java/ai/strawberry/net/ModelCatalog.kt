@@ -77,6 +77,11 @@ object ModelCatalog {
     /**
      * Best-effort guess at whether a model accepts image input. The provider
      * still has the final word; this only drives a heads-up before sending.
+     *
+     * The family prefixes are broad (ported unchanged from Mangosteen): kimi-, glm-,
+     * minimax- and muse- all read as vision-capable, including code/older variants
+     * that may not be. No per-model modality metadata exists, so the dialog stays a
+     * warning rather than a hard block.
      */
     fun visionSupported(id: String): Boolean {
         if (id.contains("vision")) return true

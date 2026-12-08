@@ -36,4 +36,14 @@ object ImageStore {
     fun base64(path: String): String? = runCatching {
         Base64.encodeToString(File(path).readBytes(), Base64.NO_WRAP)
     }.getOrNull()
+
+    /** Deletes one copied attachment; safe when the file is already gone. */
+    fun delete(path: String) {
+        runCatching { File(path).delete() }
+    }
+
+    /** Removes every copied attachment, honouring Clear chat history's storage promise. */
+    fun clear(context: Context) {
+        runCatching { File(context.filesDir, "attachments").deleteRecursively() }
+    }
 }

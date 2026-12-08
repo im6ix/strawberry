@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +94,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
 /**
+ * True when the send would carry an image the chosen model may not read: the composer's new
+ * attachment or any image already stored in this chat's history (history rides every send).
+ */
+internal fun needsVisionWarning(
+    attachment: StoredAttachment?,
+    transcript: List<StoredMessage>,
+    modelId: String,
+): Boolean =
+    (attachment != null || transcript.any { it.role == "user" && it.attachmentPath != null }) &&
+        !ModelCatalog.visionSupported(modelId)
+
+/**
  * The conversation: stored transcript + live answer, compact stage strip, activity feed,
  * and a borderless composer. Long-pressing a prompt opens the message menu.
  */
@@ -112,6 +125,8 @@ fun ChatScreen(
     val context = LocalContext.current
     val elapsed = rememberElapsedSeconds(state.isRunning)
     val listState = rememberLazyListState()
+
+    BackHandler(onBack = onBack)
 
     val rows = state.transcript.filter { it.role == "user" || it.role == "assistant" }
     val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
@@ -172,7 +187,7 @@ fun ChatScreen(
         if (state.isRunning) return
         val prompt = composerText.trim()
         if (prompt.isEmpty()) return
-        if (attachment != null && !ModelCatalog.visionSupported(state.modelId)) {
+        if (needsVisionWarning(attachment, state.transcript, state.modelId)) {
             visionPrompt = prompt
         } else {
             commitSend(prompt)
@@ -186,6 +201,19 @@ fun ChatScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         ChatHeader(onBack = onBack, onNewChat = onNewChat)
+
+        // A pending hand-off can outlive the chat that raised it; keep a way back to Assist.
+        state.assistRequest?.takeIf { request ->
+            state.feed.none { it is FeedItem.Stuck }
+        }?.let { request ->
+            PendingAssistBanner(
+                url = request.url,
+                onClick = {
+                    vm.onAssistTapped()
+                    onAssist()
+                },
+            )
+        }
 
         LazyColumn(
             state = listState,
@@ -303,7 +331,7 @@ fun ChatScreen(
             title = { Text("This model may not see images", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "Send anyway?",
+                    "This chat includes images the model may not be able to read. Send anyway?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -323,6 +351,42 @@ fun ChatScreen(
             },
             containerColor = MaterialTheme.colorScheme.surface,
         )
+    }
+}
+
+@Composable
+private fun PendingAssistBanner(url: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp)
+            .padding(bottom = 8.dp)
+            .testTag("assist-banner")
+            .semantics { contentDescription = "Page needs you. Tap to help" },
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Page needs you",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = hostOf(url),
+                modifier = Modifier.padding(start = 12.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -400,28 +464,35 @@ private fun UserMessageRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
+            // 28dp visual, 48dp interactive bounds: the menu button is the non-long-press path.
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
+                    .size(48.dp)
                     .onFocusChanged { actionsFocused = it.isFocused }
                     .clickable { menu = true }
-                    .then(
-                        if (actionsFocused) {
-                            Modifier.border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        } else {
-                            Modifier
-                        },
-                    )
                     .semantics { contentDescription = "Message actions" },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "···",
-                    modifier = Modifier.clearAndSetSemantics {},
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (actionsFocused) {
+                                Modifier.border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "···",
+                        modifier = Modifier.clearAndSetSemantics {},
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    )
+                }
             }
             DropdownMenu(
                 expanded = menu,
@@ -874,7 +945,7 @@ private fun Composer(
             onValueChange = onTextChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 80.dp)
+                .heightIn(min = 80.dp, max = 220.dp)
                 .padding(horizontal = 28.dp)
                 .padding(top = 16.dp, bottom = 8.dp)
                 .focusRequester(focusRequester)

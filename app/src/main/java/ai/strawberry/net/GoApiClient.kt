@@ -4,7 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,12 +32,14 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
             .post(req.toJson().toString().toRequestBody(JSON))
             .build()
 
-        // shortcut: no coroutine runtime dependency, so cancellation does not abort the HTTP call;
-        // add kotlinx-coroutines + suspendCancellableCoroutine once Stop must free the socket early.
-        return suspendCoroutine { continuation ->
-            client.newCall(request).enqueue(object : Callback {
+        // Stop must free the socket: cancelling the coroutine aborts the HTTP call, so a stalled
+        // model stream cannot keep the run suspended after the user aborts it.
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
+                    if (continuation.isActive) continuation.resumeWithException(e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -48,10 +50,10 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
                             readStream(body.source(), onEvent)
                         }
                     } catch (e: Throwable) {
-                        continuation.resumeWithException(e)
+                        if (continuation.isActive) continuation.resumeWithException(e)
                         return
                     }
-                    continuation.resume(result)
+                    if (continuation.isActive) continuation.resume(result)
                 }
             })
         }

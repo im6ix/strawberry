@@ -5,6 +5,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -198,6 +203,19 @@ class GoApiClientTest {
         }.exceptionOrNull()
 
         assertTrue(error is IllegalStateException)
+    }
+
+    @Test
+    fun `cancelling the caller aborts a stalled call`() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val client = client()
+
+        runBlocking {
+            val call = launch(Dispatchers.IO) { client.streamChat(request()) {} }
+            // Wait until the request is in flight, then cancel while the server stays silent.
+            checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) { "request never arrived" }
+            withTimeout(5_000) { call.cancelAndJoin() }
+        }
     }
 
     private fun <T> runSuspending(block: suspend () -> T): T {

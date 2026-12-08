@@ -27,8 +27,10 @@ import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +48,11 @@ import okhttp3.OkHttpClient
 /** Top-level destinations; plain state navigation, no navigation library. */
 enum class Screen { Home, Chat, Assist, Settings }
 
-/** Single-activity Compose shell with the shared object graph. */
+/**
+ * Single-activity Compose shell with the shared object graph.
+ *
+ * Portrait-locked in the manifest for v1: rotation would rebuild this graph and drop a live run.
+ */
 class MainActivity : ComponentActivity() {
 
     private var screen by mutableStateOf(Screen.Home)
@@ -58,7 +64,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
 
         val store = ChatStore(applicationContext)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -88,7 +97,7 @@ class MainActivity : ComponentActivity() {
             },
         )
         chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
-        settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope)
+        settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope, applicationContext)
 
         setContent {
             StrawberryTheme {

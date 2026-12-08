@@ -20,9 +20,16 @@ import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import android.util.Base64
 import java.io.File
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -30,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -134,6 +142,101 @@ class ChatViewModelTest {
         assertFalse(state.isRunning)
         assertNull(state.assistRequest)
         assertNull(assist.pending.value)
+    }
+
+    @Test
+    fun `stop cancels a held-open stream and the next send runs clean`() {
+        HeldOpenStream().use { stream ->
+            var runs = 0
+            val firstReturned = CompletableDeferred<Unit>()
+            val vm = viewModel { _ ->
+                AgentRunner { _, _, _, emit ->
+                    if (++runs == 1) {
+                        try {
+                            GoApiClient(stream.url, "test-key").streamChat(
+                                ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "first")), JSONArray()),
+                            ) { event ->
+                                if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
+                            }.content
+                        } finally {
+                            firstReturned.complete(Unit)
+                        }
+                    } else {
+                        "fresh answer"
+                    }
+                }
+            }
+
+            vm.send("first")
+            assertEquals("partial", vm.await { it.answer == "partial" }.answer)
+            assertTrue(vm.state.value.isRunning)
+
+            vm.stop()
+
+            assertFalse("stop is immediate", vm.state.value.isRunning)
+            assertEquals(listOf(FeedItem.Aborted), vm.state.value.feed)
+            // Before the fix the coroutine stayed suspended until the server closed the stream.
+            runBlocking { withTimeout(5_000) { firstReturned.await() } }
+            assertEquals(listOf(FeedItem.Aborted), vm.state.value.feed)
+
+            vm.send("second")
+
+            val done = vm.await { it.answer == "fresh answer" && !it.isRunning }
+            assertEquals("fresh answer", done.answer)
+            assertEquals(2, done.transcript.count { it.role == "user" })
+            assertTrue(done.feed.none { it == FeedItem.Aborted })
+        }
+    }
+
+    @Test
+    fun `stopped run finishing late cannot overwrite the next run`() {
+        val gate = CompletableDeferred<Unit>()
+        var runs = 0
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                if (++runs == 1) {
+                    // Simulate a runner that does not observe cancellation until later.
+                    withContext(NonCancellable) {
+                        gate.await()
+                        emit(LoopEvent.AnswerDelta("late"))
+                        "old answer"
+                    }
+                } else {
+                    "new answer"
+                }
+            }
+        }
+
+        vm.send("first")
+        vm.stop()
+        vm.send("second")
+        gate.complete(Unit)
+
+        val state = vm.state.value
+        assertEquals("new answer", state.answer)
+        assertEquals(emptyList<FeedItem>(), state.feed)
+        assertEquals(2, state.transcript.count { it.role == "user" })
+        assertEquals(listOf("new answer"), state.transcript.filter { it.role == "assistant" }.map { it.content })
+    }
+
+    @Test
+    fun `pending assist survives opening another chat`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val assist = FakeAssist()
+        val vm = viewModel(assist = assist, store = store) { gateway ->
+            AgentRunner { _, _, _, _ ->
+                gateway.request(url)
+                "resumed"
+            }
+        }
+
+        vm.send("open the stuck page")
+        assertEquals(AssistRequest(url), vm.state.value.assistRequest)
+
+        vm.open(store.newChat())
+
+        assertEquals(AssistRequest(url), vm.state.value.assistRequest)
+        vm.stop()
     }
 
     @Test
@@ -406,6 +509,27 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `deleting a message removes its copied image`() {
+        val app = RuntimeEnvironment.getApplication()
+        val image = File(app.filesDir, "delete-me-${System.nanoTime()}.jpg")
+        image.writeBytes(byteArrayOf(1, 2, 3))
+        val store = ChatStore(app)
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "with image", image.absolutePath, "image/jpeg")
+        store.saveMessage(chat, "assistant", "answer")
+        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+
+        vm.deleteMessage(chat, "user", "with image")
+
+        assertFalse(image.exists())
+        assertEquals(
+            listOf(StoredMessage("assistant", "answer")),
+            vm.state.value.transcript,
+        )
+    }
+
+    @Test
     fun `second send starts a fresh feed`() {
         var runs = 0
         val vm = viewModel { _ ->
@@ -494,6 +618,50 @@ class ChatViewModelTest {
 
         override fun cancel() {
             waiter?.complete(false)
+        }
+    }
+
+    /**
+     * Minimal SSE server that sends one delta then leaves the response open (no [DONE], no
+     * Content-Length), so an abort must actually close the socket for the client to return.
+     */
+    private class HeldOpenStream : AutoCloseable {
+        private val server = ServerSocket(0)
+        private val finished = CountDownLatch(1)
+        @Volatile private var accepted: Socket? = null
+
+        val url = "http://127.0.0.1:${server.localPort}/v1/chat/completions"
+
+        private val worker = thread(name = "held-open-stream", isDaemon = true) {
+            try {
+                server.accept().use { socket ->
+                    accepted = socket
+                    val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val out = socket.getOutputStream()
+                    out.write(
+                        (
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" +
+                                """data: {"choices":[{"delta":{"content":"partial"}}]}""" + "\n\n"
+                            ).toByteArray(),
+                    )
+                    out.flush()
+                    // Hold the body open until the client cancels and closes its end.
+                    while (socket.getInputStream().read() >= 0) Unit
+                }
+            } catch (_: IOException) {
+            } finally {
+                finished.countDown()
+            }
+        }
+
+        override fun close() {
+            runCatching { server.close() }
+            runCatching { accepted?.close() }
+            finished.await(5, TimeUnit.SECONDS)
         }
     }
 

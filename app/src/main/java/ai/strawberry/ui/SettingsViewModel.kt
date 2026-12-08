@@ -3,6 +3,7 @@ package ai.strawberry.ui
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
+import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ class SettingsViewModel(
     private val secure: SecurePrefs,
     private val store: ChatStore,
     private val scope: CoroutineScope,
+    private val context: Context,
 ) {
 
     private val _displayName = MutableStateFlow(readDisplayName())
@@ -63,6 +65,7 @@ class SettingsViewModel(
 
     fun clearHistory() {
         store.clearAll()
+        ImageStore.clear(context)
         _chatCount.value = store.summaries().size
     }
 

@@ -6,6 +6,7 @@ import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
 import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +54,7 @@ class SettingsViewModelTest {
         scope.cancel()
     }
 
-    private fun viewModel() = SettingsViewModel(prefs, secure, store, scope)
+    private fun viewModel() = SettingsViewModel(prefs, secure, store, scope, app)
 
     @Test
     fun `api key presence flips when a key is saved`() {
@@ -105,5 +106,19 @@ class SettingsViewModelTest {
 
         assertTrue(store.summaries().isEmpty())
         assertEquals(0, vm.chatCount.value)
+    }
+
+    @Test
+    fun `clear history removes copied images`() {
+        val dir = File(app.filesDir, "attachments").apply { mkdirs() }
+        val image = File(dir, "img-${System.nanoTime()}.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "with image", image.absolutePath, "image/jpeg")
+        val vm = viewModel()
+
+        vm.clearHistory()
+
+        assertFalse(image.exists())
+        assertTrue(dir.listFiles().isNullOrEmpty())
     }
 }
