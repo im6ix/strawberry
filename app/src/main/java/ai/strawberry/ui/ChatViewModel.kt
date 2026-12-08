@@ -252,6 +252,22 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Edit hand-off: stop any in-flight run, purge the thread from the edited message onward
+     * (the rest is stale once a prompt changes), remove the purged rows' copied images, and
+     * leave refilling the composer to the caller.
+     */
+    fun editMessage(role: String, content: String) {
+        if (_state.value.isRunning) stop()
+        val chat = chatId ?: return
+        val rows = store.messages(chat)
+        val index = rows.indexOfFirst { it.role == role && it.content == content }
+        if (index < 0) return
+        rows.drop(index).forEach { row -> row.attachmentPath?.let(ImageStore::delete) }
+        store.deleteFrom(chat, role, content)
+        _state.update { it.copy(transcript = rows.take(index)) }
+    }
+
     fun onAssistTapped() = assist.onAssistTapped()
 
     private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {

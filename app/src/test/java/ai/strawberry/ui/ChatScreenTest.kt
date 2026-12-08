@@ -78,12 +78,36 @@ class ChatScreenTest {
         onBack: () -> Unit = {},
         onNewChat: () -> Unit = {},
         onAssist: () -> Unit = {},
+        onOpenUrl: (String) -> Unit = {},
     ) {
         compose.setContent {
             StrawberryTheme {
-                ChatScreen(vm, onBack = onBack, onNewChat = onNewChat, onAssist = onAssist)
+                ChatScreen(
+                    vm,
+                    onBack = onBack,
+                    onNewChat = onNewChat,
+                    onAssist = onAssist,
+                    onOpenUrl = onOpenUrl,
+                )
             }
         }
+    }
+
+    @Test
+    fun `tapping a visiting feed row opens the page in the browser`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Visiting("https://a.example/reviews"))
+                awaitCancellation()
+            }
+        }
+        vm.send("check reviews")
+        var opened: String? = null
+        content(vm, onOpenUrl = { opened = it })
+
+        compose.onNodeWithContentDescription("Open page in browser").performClick()
+
+        assertEquals("https://a.example/reviews", opened)
     }
 
     @Test
@@ -383,18 +407,21 @@ class ChatScreenTest {
         assertEquals(2, store.messages(chat).size)
 
         compose.onNodeWithContentDescription("Message actions").performClick()
-        compose.onNodeWithText("Edit").performClick()
-        compose.onNodeWithContentDescription("Message").assertTextContains("Compare keyboards")
-
-        compose.onNodeWithContentDescription("Message actions").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.onNodeWithText("Delete message?").assertIsDisplayed()
         compose.onNodeWithText("Delete").performClick()
 
         assertEquals(1, store.messages(chat).size)
         assertEquals("Best options", store.messages(chat).single().content)
-        // The transcript row is gone; the copied prompt stays in the composer.
-        compose.onAllNodesWithText("Compare keyboards").assertCountEquals(1)
+
+        // Edit purges the thread from the edited message onward; the composer holds the old text.
+        vm.send("Edit me")
+        compose.onNodeWithText("Edit me").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit").performClick()
+
+        assertEquals("edit purges the edited row and everything after it", 1, store.messages(chat).size)
+        assertEquals("Best options", store.messages(chat).single().content)
+        assertEquals(1, vm.state.value.transcript.size)
     }
 
     @Test

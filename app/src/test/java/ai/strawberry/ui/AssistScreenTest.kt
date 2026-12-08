@@ -28,6 +28,7 @@ class AssistScreenTest {
         onStop: () -> Unit = {},
         onBack: () -> Unit = {},
         onContinue: () -> Unit = {},
+        manual: Boolean = false,
     ) {
         val engine = AndroidWebViewEngine(RuntimeEnvironment.getApplication())
         compose.setContent {
@@ -38,9 +39,36 @@ class AssistScreenTest {
                     onBack = onBack,
                     url = url,
                     onContinue = onContinue,
+                    manual = manual,
                 )
             }
         }
+    }
+
+    @Test
+    fun `manual mode shows browser chrome without assist copy`() {
+        content(manual = true)
+
+        compose.onNodeWithText("Help needed").assertDoesNotExist()
+        compose.onNodeWithText("Agent paused").assertDoesNotExist()
+        compose.onNodeWithText("Continue").assertDoesNotExist()
+        compose.onNodeWithText("Cancel run").assertDoesNotExist()
+        compose.onNodeWithText("Browser").assertIsDisplayed()
+        compose.onNodeWithText("kevchorn.com").assertIsDisplayed()
+        compose.onNodeWithTag("assist-chrome").assertIsDisplayed()
+        compose.onNodeWithTag("assist-webview").assertExists()
+    }
+
+    @Test
+    fun `manual mode back returns without touching the run`() {
+        var back = 0
+        var stopped = 0
+        content(manual = true, onStop = { stopped++ }, onBack = { back++ })
+
+        compose.onNodeWithContentDescription("Back").performClick()
+
+        assertEquals(1, back)
+        assertEquals(0, stopped)
     }
 
     @Test

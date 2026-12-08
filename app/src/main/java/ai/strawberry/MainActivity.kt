@@ -58,6 +58,9 @@ class MainActivity : ComponentActivity() {
 
     private var screen by mutableStateOf(Screen.Home)
 
+    /** Non-null while the user is browsing a page manually (login / check) over the current screen. */
+    private var browserUrl by mutableStateOf<String?>(null)
+
     /** Activity scope: the run and its feed survive navigation between screens. */
     private lateinit var chatViewModel: ChatViewModel
     private lateinit var chatsViewModel: ChatsViewModel
@@ -132,6 +135,7 @@ class MainActivity : ComponentActivity() {
                             onBack = { screen = Screen.Home },
                             onNewChat = { chatViewModel.newChat() },
                             onAssist = { screen = Screen.Assist },
+                            onOpenUrl = { browserUrl = it },
                         )
                         Screen.Assist -> AssistScreen(
                             engine = engine,
@@ -147,6 +151,18 @@ class MainActivity : ComponentActivity() {
                         Screen.Settings -> SettingsScreen(
                             vm = settingsViewModel,
                             onBack = { screen = Screen.Home },
+                        )
+                    }
+
+                    // Manual in-app browser over the current screen: the run keeps going behind
+                    // it, and the shared cookie jar carries any login to every later fetch.
+                    browserUrl?.let { url ->
+                        AssistScreen(
+                            engine = engine,
+                            onStop = {},
+                            onBack = { browserUrl = null },
+                            url = url,
+                            manual = true,
                         )
                     }
                 }

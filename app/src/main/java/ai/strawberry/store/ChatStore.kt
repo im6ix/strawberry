@@ -140,6 +140,18 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         return out
     }
 
+    /**
+     * Deletes the first row matching (role, content) by ascending id AND every later row in the
+     * same chat. Used by Edit: the rest of the thread is stale once a prompt changes.
+     */
+    fun deleteFrom(chatId: Long, role: String, content: String) {
+        val id = readableDatabase.rawQuery(
+            "SELECT id FROM messages WHERE chat_id = ? AND role = ? AND content = ? ORDER BY id ASC LIMIT 1",
+            arrayOf(chatId.toString(), role, content),
+        ).use { if (it.moveToFirst()) it.getLong(0) else return }
+        writableDatabase.delete("messages", "chat_id = ? AND id >= ?", arrayOf(chatId.toString(), id.toString()))
+    }
+
     fun clearAll() {
         writableDatabase.apply {
             delete("messages", null, null)

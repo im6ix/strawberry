@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,10 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Assist hand-off: the engine's real shared WebView under a custom browser chrome while the human
  * clears the site's check. The coordinator owns completion detection; Continue retries the
  * existing visible load, Cancel aborts the run.
+ *
+ * With [manual] the same chrome becomes a plain in-app browser the user opened themselves
+ * (feed row tap) to log in or clear a check — nothing is paused, the run keeps going, and the
+ * shared cookie jar carries the session to every later agent fetch.
  */
 @Composable
 fun AssistScreen(
@@ -53,8 +58,14 @@ fun AssistScreen(
     onBack: () -> Unit,
     url: String = "",
     onContinue: () -> Unit = {},
+    manual: Boolean = false,
 ) {
     BackHandler(onBack = onBack)
+
+    if (manual && url.isNotBlank()) {
+        // The engine's WebView must be driven on the main thread; composition effects run there.
+        LaunchedEffect(url) { engine.webView().loadUrl(url) }
+    }
 
     Column(
         modifier = Modifier
@@ -62,31 +73,33 @@ fun AssistScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        AssistHeader(onBack = onBack)
+        AssistHeader(onBack = onBack, manual = manual)
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 20.dp),
         ) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "One quick check",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "The site needs to verify you're human.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Strawberry will wait until you finish.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(18.dp))
+            if (!manual) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "One quick check",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "The site needs to verify you're human.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Strawberry will wait until you finish.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(18.dp))
+            }
             BrowserChrome(
                 engine = engine,
                 address = hostOf(url),
@@ -96,12 +109,14 @@ fun AssistScreen(
             )
         }
 
-        AssistFooter(onContinue = onContinue, onStop = onStop)
+        if (!manual) {
+            AssistFooter(onContinue = onContinue, onStop = onStop)
+        }
     }
 }
 
 @Composable
-private fun AssistHeader(onBack: () -> Unit) {
+private fun AssistHeader(onBack: () -> Unit, manual: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -115,19 +130,21 @@ private fun AssistHeader(onBack: () -> Unit) {
             modifier = Modifier.align(Alignment.CenterStart),
         )
         Text(
-            text = "Help needed",
+            text = if (manual) "Browser" else "Help needed",
             modifier = Modifier.align(Alignment.Center),
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .size(8.dp)
-                .clearAndSetSemantics {}
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-        )
+        if (!manual) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(8.dp)
+                    .clearAndSetSemantics {}
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+        }
     }
 }
 

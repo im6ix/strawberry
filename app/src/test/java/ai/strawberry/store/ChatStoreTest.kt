@@ -137,6 +137,44 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `deleteFrom removes the matching row and everything after it in the chat`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        val other = store.newChat()
+        store.saveMessage(chat, "user", "first question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.saveMessage(chat, "user", "second question")
+        store.saveMessage(chat, "assistant", "second answer")
+        store.saveMessage(other, "user", "other chat question")
+
+        store.deleteFrom(chat, "user", "second question")
+
+        assertEquals(
+            listOf(
+                StoredMessage("user", "first question"),
+                StoredMessage("assistant", "first answer"),
+            ),
+            store.messages(chat),
+        )
+        assertEquals(listOf(StoredMessage("user", "other chat question")), store.messages(other))
+    }
+
+    @Test
+    fun `deleteFrom with no match changes nothing`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "question")
+        store.saveMessage(chat, "assistant", "answer")
+
+        store.deleteFrom(chat, "user", "not there")
+
+        assertEquals(
+            listOf(StoredMessage("user", "question"), StoredMessage("assistant", "answer")),
+            store.messages(chat),
+        )
+    }
+
+    @Test
     fun `clearAll removes chats and messages`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()

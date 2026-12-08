@@ -115,6 +115,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onNewChat: () -> Unit,
     onAssist: () -> Unit,
+    onOpenUrl: (String) -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
     var composerText by rememberSaveable { mutableStateOf("") }
@@ -229,6 +230,7 @@ fun ChatScreen(
                     UserMessageRow(
                         message = message,
                         onEdit = { content ->
+                            vm.editMessage("user", content)
                             composerText = content
                             focusRequester.requestFocus()
                         },
@@ -271,6 +273,7 @@ fun ChatScreen(
                             vm.onAssistTapped()
                             onAssist()
                         },
+                        onOpenUrl = onOpenUrl,
                         modifier = Modifier.padding(top = 26.dp),
                     )
                 }
@@ -692,6 +695,7 @@ private data class FeedRow(
     val detail: String? = null,
     val kind: RowKind = RowKind.Done,
     val assistUrl: String? = null,
+    val openUrl: String? = null,
 )
 
 private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
@@ -706,14 +710,15 @@ private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
         ?.hits
     val reads = feed.count { it is FeedItem.ToolStarted && it.name == "find_on_page" }
 
+    val lastVisit = feed.filterIsInstance<FeedItem.Visiting>().lastOrNull()?.url
     if (searches) rows += FeedRow("Searched the web", hits?.let { "$it hits" })
     if (visits > 0 || feed.any { it is FeedItem.ToolStarted && it.name == "visit" }) {
-        rows += FeedRow("Opened pages", "$visited")
+        rows += FeedRow("Opened pages", "$visited", openUrl = lastVisit)
     }
     if (reads > 0) rows += FeedRow("Reading sources", "$reads / $visited")
 
     feed.filterIsInstance<FeedItem.VisitFailed>().forEach {
-        rows += FeedRow("Page failed", "${hostOf(it.url)} · ${it.reason}", RowKind.Problem)
+        rows += FeedRow("Page failed", "${hostOf(it.url)} · ${it.reason}", RowKind.Problem, openUrl = it.url)
     }
     feed.filterIsInstance<FeedItem.Stuck>().forEach {
         rows += FeedRow("Page needs you", "Tap to help", RowKind.Problem, assistUrl = it.url)
@@ -743,6 +748,7 @@ private fun ActivityFeed(
     running: Boolean,
     elapsedSeconds: Long,
     onAssist: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = feedRows(feed, running)
@@ -770,7 +776,7 @@ private fun ActivityFeed(
                 if (row.assistUrl != null) {
                     StuckCard(row, onAssist)
                 } else {
-                    FeedRowView(row)
+                    FeedRowView(row, onOpenUrl)
                 }
             }
         }
@@ -778,9 +784,20 @@ private fun ActivityFeed(
 }
 
 @Composable
-private fun FeedRowView(row: FeedRow) {
+private fun FeedRowView(row: FeedRow, onOpenUrl: (String) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (row.openUrl != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { row.openUrl?.let(onOpenUrl) }
+                        .semantics { contentDescription = "Open page in browser" }
+                } else {
+                    Modifier
+                },
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FeedDot(row.kind)

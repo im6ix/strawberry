@@ -509,7 +509,53 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `editMessage purges the thread from the edited message onward`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "first question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.saveMessage(chat, "user", "second question")
+        store.saveMessage(chat, "assistant", "second answer")
+        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+
+        vm.editMessage("user", "second question")
+
+        assertEquals(
+            listOf(StoredMessage("user", "first question"), StoredMessage("assistant", "first answer")),
+            store.messages(chat),
+        )
+        assertEquals(
+            listOf(StoredMessage("user", "first question"), StoredMessage("assistant", "first answer")),
+            vm.state.value.transcript,
+        )
+    }
+
+    @Test
+    fun `editMessage stops an in-flight run before purging`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "first question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.saveMessage(chat, "user", "second question")
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, _, _ -> awaitCancellation() }
+        }
+        vm.open(chat)
+        vm.send("second question")
+
+        vm.editMessage("user", "second question")
+
+        assertFalse(vm.state.value.isRunning)
+        assertEquals(
+            listOf(StoredMessage("user", "first question"), StoredMessage("assistant", "first answer")),
+            vm.state.value.transcript,
+        )
+    }
+
+    @Test
     fun `deleting a message removes its copied image`() {
+
         val app = RuntimeEnvironment.getApplication()
         val image = File(app.filesDir, "delete-me-${System.nanoTime()}.jpg")
         image.writeBytes(byteArrayOf(1, 2, 3))
