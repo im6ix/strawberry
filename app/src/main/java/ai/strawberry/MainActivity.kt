@@ -27,6 +27,7 @@ import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -87,7 +88,7 @@ class MainActivity : ComponentActivity() {
                 val registry = ToolRegistry(
                     listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool()),
                 )
-                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty())
+                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty(), sessionID(prefs))
                 val loop = AgentLoop(client, registry, cache = cache)
                 AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
             },
@@ -151,6 +152,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Stable per-install session id; the zen gateway routes by it and 400s without it. */
+    private fun sessionID(prefs: SharedPreferences): String {
+        prefs.getString("opencode_session", null)?.let { return it }
+        val id = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString("opencode_session", id).apply()
+        return id
     }
 
     private companion object {

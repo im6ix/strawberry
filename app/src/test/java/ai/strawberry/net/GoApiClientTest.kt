@@ -2,6 +2,7 @@ package ai.strawberry.net
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.io.IOException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
@@ -41,7 +42,8 @@ class GoApiClientTest {
         server.shutdown()
     }
 
-    private fun client() = GoApiClient(server.url("/v1/chat/completions").toString(), "sk-go-test")
+    private fun client(sessionId: String = "sess-default") =
+        GoApiClient(server.url("/v1/chat/completions").toString(), "sk-go-test", sessionId)
 
     private fun request() =
         ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "what is strawberry?")), JSONArray())
@@ -216,6 +218,43 @@ class GoApiClientTest {
             checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) { "request never arrived" }
             withTimeout(5_000) { call.cancelAndJoin() }
         }
+    }
+
+    @Test
+    fun `requests carry the opencode session header`() {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(fixture("text.sse")),
+        )
+
+        runSuspending { client(sessionId = "sess-1234").streamChat(request()) {} }
+
+        assertEquals("sess-1234", server.takeRequest().getHeader("x-opencode-session"))
+    }
+
+    @Test
+    fun `error responses surface the server message`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    "{\"type\":\"error\",\"error\":{\"type\":\"MissingSessionID\"," +
+                        "\"message\":\"Request is missing x-opencode-session and cannot be routed efficiently.\"}}",
+                ),
+        )
+
+        val error = runCatching {
+            runSuspending { client().streamChat(request()) {} }
+        }.exceptionOrNull()
+
+        assertTrue("expected IOException, got $error", error is IOException)
+        val message = error!!.message.orEmpty()
+        assertTrue(
+            "message should quote the server: $message",
+            message.contains("missing x-opencode-session"),
+        )
     }
 
     private fun <T> runSuspending(block: suspend () -> T): T {

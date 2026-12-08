@@ -16,7 +16,11 @@ import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
 
-open class GoApiClient(private val baseUrl: String, private val apiKey: String) {
+open class GoApiClient(
+    private val baseUrl: String,
+    private val apiKey: String,
+    private val sessionId: String = "strawberry",
+) {
 
     // Reasoning models can pause before the first token or between deltas; a read timeout must
     // never turn a live stream into a silent partial answer.
@@ -29,6 +33,8 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
             .url(baseUrl)
             .header("Authorization", "Bearer $apiKey")
             .header("Accept", "text/event-stream")
+            // The zen gateway refuses requests without a session id (HTTP 400 MissingSessionID).
+            .header("x-opencode-session", sessionId)
             .post(req.toJson().toString().toRequestBody(JSON))
             .build()
 
@@ -45,7 +51,7 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
                 override fun onResponse(call: Call, response: Response) {
                     val result = try {
                         response.use { r ->
-                            if (!r.isSuccessful) throw IOException("HTTP ${r.code} from $baseUrl")
+                            if (!r.isSuccessful) throw IOException("HTTP ${r.code}: ${serverMessage(r)}")
                             val body = r.body ?: throw IOException("empty response body from $baseUrl")
                             readStream(body.source(), onEvent)
                         }
@@ -58,6 +64,15 @@ open class GoApiClient(private val baseUrl: String, private val apiKey: String) 
             })
         }
     }
+
+    /** The server's own explanation for a rejection, e.g. the error.message field of a 400. */
+    private fun serverMessage(r: Response): String = runCatching {
+        val text = r.body?.string().orEmpty()
+        if (text.isEmpty()) return ""
+        val o = org.json.JSONObject(text)
+        o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+            ?: o.optString("message").takeIf { it.isNotBlank() }
+    }.getOrNull() ?: ""
 
     private fun readStream(source: BufferedSource, onEvent: (StreamEvent) -> Unit): ChatResult {
         val content = StringBuilder()
