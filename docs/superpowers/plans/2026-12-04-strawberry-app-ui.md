@@ -237,7 +237,7 @@ Expected: FAIL — screen renders the stub.
 
 - [ ] **Step 3: Implement ChatsViewModel + HomeScreen to the reference**
 
-View the approved `palette-preview.png` first; match its Berry & Cream column exactly (layout, spacing, typography, rounded corners, empty space). `relativeTime` for timestamps; `plainText`-truncated preview from the moved `Format.kt`.
+View the approved `palette-preview.png` first; match its Berry & Cream column exactly (layout, spacing, typography, rounded corners, empty space). `relativeTime` for timestamps (controller-amended copy: `Xm ago` minute bucket, calendar-`Yesterday` for the day before today, same-day clock time, older `EEE`/`MMM d` — matching the reference's `2m ago`/`Yesterday`/`Mon`); `plainText`-truncated preview from the moved `Format.kt`.
 
 - [ ] **Step 4: Verify and commit**
 
