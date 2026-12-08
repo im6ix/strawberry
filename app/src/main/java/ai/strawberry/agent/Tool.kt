@@ -32,4 +32,11 @@ class PageCache {
         byUrl[page.url] = stored
         return stored
     }
+
+    /** Overwrites the cached text after interact() re-read the same page. */
+    fun replace(page: ExtractedPage): ExtractedPage {
+        val stored = page.copy(pageId = get(page.url)?.pageId ?: page.pageId)
+        byUrl[stored.url] = stored
+        return stored
+    }
 }

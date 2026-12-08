@@ -54,4 +54,20 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.visionSupported("deepseek-v4-flash-vision-exp"))
         assertFalse(ModelCatalog.visionSupported("deepseek-v4-flash"))
     }
+
+    @Test
+    fun `available uses discovered models and falls back when empty`() {
+        try {
+            ModelCatalog.update(listOf("made-up-model"))
+            assertEquals(listOf("made-up-model"), ModelCatalog.available.map { it.id })
+
+            ModelCatalog.update(emptyList())
+            assertEquals(
+                ModelCatalog.sorted(ModelCatalog.FALLBACK).map { it.id },
+                ModelCatalog.available.map { it.id },
+            )
+        } finally {
+            ModelCatalog.update(emptyList())
+        }
+    }
 }

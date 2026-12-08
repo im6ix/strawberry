@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -59,10 +61,11 @@ fun AssistScreen(
     url: String = "",
     onContinue: () -> Unit = {},
     manual: Boolean = false,
+    loadOnOpen: Boolean = true,
 ) {
     BackHandler(onBack = onBack)
 
-    if (manual && url.isNotBlank()) {
+    if (manual && loadOnOpen && url.isNotBlank()) {
         // The engine's WebView must be driven on the main thread; composition effects run there.
         LaunchedEffect(url) { engine.webView().loadUrl(url) }
     }
@@ -103,6 +106,7 @@ fun AssistScreen(
             BrowserChrome(
                 engine = engine,
                 address = hostOf(url),
+                manual = manual,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -149,7 +153,12 @@ private fun AssistHeader(onBack: () -> Unit, manual: Boolean) {
 }
 
 @Composable
-private fun BrowserChrome(engine: AndroidWebViewEngine, address: String, modifier: Modifier = Modifier) {
+private fun BrowserChrome(
+    engine: AndroidWebViewEngine,
+    address: String,
+    modifier: Modifier = Modifier,
+    manual: Boolean = false,
+) {
     Surface(
         modifier = modifier.testTag("assist-chrome"),
         shape = RoundedCornerShape(20.dp),
@@ -166,39 +175,43 @@ private fun BrowserChrome(engine: AndroidWebViewEngine, address: String, modifie
                 Spacer(Modifier.width(8.dp))
                 ChromeGlyph("›")
                 Spacer(Modifier.width(8.dp))
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(9.dp)
-                            .clearAndSetSemantics {}
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.onSurfaceVariant,
-                                RoundedCornerShape(2.dp),
-                            ),
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = address,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "↻",
-                        modifier = Modifier.clearAndSetSemantics {},
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
+                if (manual) {
+                    AddressField(engine, address, Modifier.weight(1f))
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(9.dp)
+                                .clearAndSetSemantics {}
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    RoundedCornerShape(2.dp),
+                                ),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = address,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "↻",
+                            modifier = Modifier.clearAndSetSemantics {},
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                    }
                 }
             }
             AndroidView(
@@ -209,6 +222,61 @@ private fun BrowserChrome(engine: AndroidWebViewEngine, address: String, modifie
                     .testTag("assist-webview"),
             )
         }
+    }
+}
+
+/** Editable address bar for the manual browser tab: type or paste a URL, Go loads it. */
+@Composable
+private fun AddressField(engine: AndroidWebViewEngine, address: String, modifier: Modifier = Modifier) {
+    var text by remember { mutableStateOf("") }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier
+                .weight(1f)
+                .semantics { contentDescription = "Address" },
+            textStyle = MaterialTheme.typography.labelSmall.copy(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            singleLine = true,
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurfaceVariant),
+            decorationBox = { inner ->
+                if (text.isEmpty()) {
+                    Row {
+                        Text(
+                            text = address.ifBlank { "type a url" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                }
+                inner()
+            },
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "Go",
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable {
+                    val typed = text.trim()
+                    if (typed.isEmpty()) return@clickable
+                    val target = if (typed.startsWith("http://") || typed.startsWith("https://")) typed
+                    else "https://$typed"
+                    engine.webView().loadUrl(target)
+                }
+                .semantics { contentDescription = "Go" }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 

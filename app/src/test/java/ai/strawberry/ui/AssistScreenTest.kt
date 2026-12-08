@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -69,6 +70,70 @@ class AssistScreenTest {
 
         assertEquals(1, back)
         assertEquals(0, stopped)
+    }
+
+    @Test
+    fun `agent-opened tab does not reload the page the engine already loaded`() {
+        val engine = AndroidWebViewEngine(RuntimeEnvironment.getApplication())
+        compose.setContent {
+            StrawberryTheme {
+                AssistScreen(
+                    engine = engine,
+                    onStop = {},
+                    onBack = {},
+                    url = "https://shop.example/reviews",
+                    manual = true,
+                    loadOnOpen = false,
+                )
+            }
+        }
+
+        val shadow = org.robolectric.Shadows.shadowOf(engine.webView())
+        assertEquals(null, shadow.lastLoadedUrl)
+    }
+
+    @Test
+    fun `manual mode address bar loads a typed url`() {
+        val engine = AndroidWebViewEngine(RuntimeEnvironment.getApplication())
+        compose.setContent {
+            StrawberryTheme {
+                AssistScreen(
+                    engine = engine,
+                    onStop = {},
+                    onBack = {},
+                    url = "https://start.example",
+                    manual = true,
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("Address").performTextInput("https://typed.example/page")
+        compose.onNodeWithContentDescription("Go").performClick()
+
+        val shadow = org.robolectric.Shadows.shadowOf(engine.webView())
+        assertEquals("https://typed.example/page", shadow.lastLoadedUrl)
+    }
+
+    @Test
+    fun `manual mode address bar prefixes https when missing`() {
+        val engine = AndroidWebViewEngine(RuntimeEnvironment.getApplication())
+        compose.setContent {
+            StrawberryTheme {
+                AssistScreen(
+                    engine = engine,
+                    onStop = {},
+                    onBack = {},
+                    url = "",
+                    manual = true,
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("Address").performTextInput("shop.example/reviews")
+        compose.onNodeWithContentDescription("Go").performClick()
+
+        val shadow = org.robolectric.Shadows.shadowOf(engine.webView())
+        assertEquals("https://shop.example/reviews", shadow.lastLoadedUrl)
     }
 
     @Test

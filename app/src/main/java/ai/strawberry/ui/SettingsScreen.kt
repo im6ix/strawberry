@@ -445,7 +445,7 @@ private fun AgentCard(
                 onDismissRequest = { onModelMenu(false) },
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                ModelCatalog.sorted(ModelCatalog.FALLBACK).forEach { info ->
+                ModelCatalog.available.forEach { info ->
                     DropdownMenuItem(
                         text = {
                             Text(

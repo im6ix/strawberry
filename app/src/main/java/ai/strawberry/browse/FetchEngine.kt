@@ -12,6 +12,13 @@ sealed class WebViewResult {
 
 interface WebViewEngine {
     suspend fun load(url: String, visible: Boolean): WebViewResult
+
+    /**
+     * Drives the shared WebView on a page: navigates to [url] if it is not the current page,
+     * applies a small action vocabulary ([action] is one of the InteractTool actions), waits for
+     * lazy content, and re-extracts the page. Implementations without an engine return an Error.
+     */
+    suspend fun interact(url: String, action: String, selector: String?): WebViewResult
 }
 
 sealed class PageOutcome {

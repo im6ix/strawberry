@@ -79,6 +79,7 @@ class ChatScreenTest {
         onNewChat: () -> Unit = {},
         onAssist: () -> Unit = {},
         onOpenUrl: (String) -> Unit = {},
+        onOpenBrowser: () -> Unit = {},
     ) {
         compose.setContent {
             StrawberryTheme {
@@ -88,9 +89,29 @@ class ChatScreenTest {
                     onNewChat = onNewChat,
                     onAssist = onAssist,
                     onOpenUrl = onOpenUrl,
+                    onOpenBrowser = onOpenBrowser,
                 )
             }
         }
+    }
+
+    @Test
+    fun `interacting shows a feed row and the header opens the browser`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_to_bottom"))
+                awaitCancellation()
+            }
+        }
+        vm.send("load the reviews")
+        var opens = 0
+        content(vm, onOpenBrowser = { opens++ })
+
+        compose.onNodeWithText("Interacting").assertIsDisplayed()
+        compose.onNodeWithContentDescription("shop.example").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Open browser").performClick()
+        assertEquals(1, opens)
     }
 
     @Test

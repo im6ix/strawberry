@@ -86,6 +86,9 @@ class ToolsTest {
         private val queue = results.toMutableList()
 
         override suspend fun load(url: String, visible: Boolean): WebViewResult = queue.removeAt(0)
+
+        override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
+            error("not used")
     }
 
     private class FakeAssist : AssistGateway {

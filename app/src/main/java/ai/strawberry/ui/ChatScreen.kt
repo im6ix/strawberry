@@ -116,6 +116,7 @@ fun ChatScreen(
     onNewChat: () -> Unit,
     onAssist: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
     var composerText by rememberSaveable { mutableStateOf("") }
@@ -201,7 +202,7 @@ fun ChatScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        ChatHeader(onBack = onBack, onNewChat = onNewChat)
+        ChatHeader(onBack = onBack, onNewChat = onNewChat, onOpenBrowser = onOpenBrowser)
 
         // A pending hand-off can outlive the chat that raised it; keep a way back to Assist.
         state.assistRequest?.takeIf { request ->
@@ -394,7 +395,7 @@ private fun PendingAssistBanner(url: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ChatHeader(onBack: () -> Unit, onNewChat: () -> Unit) {
+private fun ChatHeader(onBack: () -> Unit, onNewChat: () -> Unit, onOpenBrowser: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -413,12 +414,22 @@ private fun ChatHeader(onBack: () -> Unit, onNewChat: () -> Unit) {
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        RoundIconButton(
-            glyph = "+",
-            description = "New chat",
-            onClick = onNewChat,
+        Row(
             modifier = Modifier.align(Alignment.CenterEnd),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundIconButton(
+                glyph = "◎",
+                description = "Open browser",
+                onClick = onOpenBrowser,
+            )
+            Spacer(Modifier.width(8.dp))
+            RoundIconButton(
+                glyph = "+",
+                description = "New chat",
+                onClick = onNewChat,
+            )
+        }
     }
 }
 
@@ -719,6 +730,9 @@ private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
 
     feed.filterIsInstance<FeedItem.VisitFailed>().forEach {
         rows += FeedRow("Page failed", "${hostOf(it.url)} · ${it.reason}", RowKind.Problem, openUrl = it.url)
+    }
+    feed.filterIsInstance<FeedItem.Interacting>().forEach {
+        rows += FeedRow("Interacting", "${hostOf(it.url)} · ${it.action}", openUrl = it.url)
     }
     feed.filterIsInstance<FeedItem.Stuck>().forEach {
         rows += FeedRow("Page needs you", "Tap to help", RowKind.Problem, assistUrl = it.url)
@@ -1080,7 +1094,7 @@ private fun ModelPicker(modelId: String, onModel: (String) -> Unit) {
             onDismissRequest = { open = false },
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            ModelCatalog.sorted(ModelCatalog.FALLBACK).forEach { model ->
+            ModelCatalog.available.forEach { model ->
                 DropdownMenuItem(
                     text = {
                         Text(

@@ -4,7 +4,9 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,6 +29,22 @@ open class GoApiClient(
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+
+    /** GET /models, derived from the chat endpoint; the gateway lists every model the key can use. */
+    open suspend fun listModels(): List<String> = withContext(Dispatchers.IO) {
+        val url = baseUrl.removeSuffix("/chat/completions") + "/models"
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $apiKey")
+            .header("x-opencode-session", sessionId)
+            .get()
+            .build()
+        client.newCall(request).apply { timeout().timeout(15, TimeUnit.SECONDS) }.execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}: ${serverMessage(r)}")
+            val data = JSONObject(r.body?.string().orEmpty()).getJSONArray("data")
+            (0 until data.length()).map { data.getJSONObject(it).getString("id") }
+        }
+    }
 
     open suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
         val request = Request.Builder()

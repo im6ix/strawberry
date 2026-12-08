@@ -29,6 +29,15 @@ object ModelCatalog {
     const val DEFAULT_MODEL = "deepseek-v4.1-flash"
     private const val DEFAULT_CONTEXT = 128_000
 
+    // Filled by MainActivity's /models fetch; FALLBACK covers first run and offline.
+    @Volatile private var discovered: List<String>? = null
+
+    fun update(ids: List<String>) {
+        discovered = ids.ifEmpty { null }
+    }
+
+    val available: List<ModelInfo> get() = sorted(discovered ?: FALLBACK)
+
     /**
      * Context window sizes, taken from the provider metadata exposed by
      * `opencode models --verbose`.

@@ -56,6 +56,9 @@ class FetchEngineTest {
             loads += url to visible
             return queue.removeAt(0)
         }
+
+        override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
+            error("not used")
     }
 
     private class FakeAssist(private val grant: Boolean) : AssistGateway {

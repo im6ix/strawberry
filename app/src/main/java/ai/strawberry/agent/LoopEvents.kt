@@ -17,4 +17,5 @@ sealed class ActivityEvent : LoopEvent() {
     data class Stuck(val url: String) : ActivityEvent()
     data class Resumed(val url: String) : ActivityEvent()
     data class VisitFailed(val url: String, val reason: String) : ActivityEvent()
+    data class Interacting(val url: String, val action: String) : ActivityEvent()
 }

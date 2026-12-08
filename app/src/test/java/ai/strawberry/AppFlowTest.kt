@@ -12,9 +12,11 @@ import android.util.TypedValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,6 +119,9 @@ class AppFlowTest {
                 isRunning = true,
             ),
         )
+        // The pending request opens the assist screen by itself; back returns to the run.
+        compose.onNodeWithText("Help needed").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("Back").performClick()
@@ -138,6 +143,34 @@ class AppFlowTest {
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Chat").assertIsDisplayed()
         assertTrue(vm.state.value.isRunning)
+    }
+
+    @Test
+    fun `a pending assist request auto-opens the assist screen`() {
+        compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
+        val vm = compose.activity.chatViewModel()
+
+        vm.pushState(vm.state.value.copy(assistRequest = AssistRequest("https://cf.example")))
+
+        compose.onNodeWithText("Help needed").assertIsDisplayed()
+        compose.onNodeWithText("cf.example").assertIsDisplayed()
+    }
+
+    @Test
+    fun `an interact url auto-opens the browser overlay over the chat`() {
+        compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
+        val vm = compose.activity.chatViewModel()
+
+        vm.pushState(vm.state.value.copy(interactUrl = "https://shop.example/reviews"))
+
+        compose.onNodeWithText("Browser").assertIsDisplayed()
+        compose.onNodeWithText("shop.example").assertIsDisplayed()
+        compose.onNodeWithTag("assist-chrome").assertIsDisplayed()
+
+        // The overlay stacks over the chat, so the chat's own Back is still in the tree.
+        compose.onAllNodesWithContentDescription("Back").onLast().performClick()
+        compose.onNodeWithTag("assist-chrome").assertDoesNotExist()
+        compose.onNodeWithText("Chat").assertIsDisplayed()
     }
 
     @Test

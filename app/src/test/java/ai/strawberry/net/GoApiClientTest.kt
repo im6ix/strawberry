@@ -48,6 +48,19 @@ class GoApiClientTest {
     private fun request() =
         ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "what is strawberry?")), JSONArray())
 
+    @Test
+    fun `listModels reads the models endpoint and authenticates`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"one"},{"id":"two"}]}"""))
+
+        val ids = client().listModels()
+
+        assertEquals(listOf("one", "two"), ids)
+        val sent = server.takeRequest()
+        assertEquals("/v1/models", sent.path)
+        assertEquals("Bearer sk-go-test", sent.getHeader("Authorization"))
+        assertEquals("sess-default", sent.getHeader("x-opencode-session"))
+    }
+
     private fun fixture(name: String): String =
         checkNotNull(javaClass.classLoader!!.getResource("stream/$name")) { "missing fixture $name" }.readText()
 

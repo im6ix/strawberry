@@ -45,6 +45,7 @@ sealed class FeedItem {
     data class Stuck(val url: String) : FeedItem()
     data class Resumed(val url: String) : FeedItem()
     data class VisitFailed(val url: String, val reason: String) : FeedItem()
+    data class Interacting(val url: String, val action: String) : FeedItem()
     data class ToolStarted(val name: String, val args: JSONObject) : FeedItem()
     data class ToolFinished(val name: String, val ok: Boolean, val hits: Int? = null) : FeedItem()
     data object WrapUpNotice : FeedItem()
@@ -64,6 +65,8 @@ data class ChatUiState(
     val transcript: List<StoredMessage> = emptyList(),
     val modelId: String = ModelCatalog.DEFAULT_MODEL,
     val chatId: Long? = null,
+    /** Set while the agent drives the shared browser; MainActivity auto-opens the tab over the app. */
+    val interactUrl: String? = null,
 )
 
 /**
@@ -159,6 +162,7 @@ class ChatViewModel(
                 isRunning = true,
                 answer = "",
                 feed = emptyList(),
+                interactUrl = null,
                 transcript = it.transcript + saved,
             )
         }
@@ -286,6 +290,10 @@ class ChatViewModel(
         is ActivityEvent.Stuck -> copy(feed = feed + FeedItem.Stuck(event.url))
         is ActivityEvent.Resumed -> copy(feed = feed + FeedItem.Resumed(event.url))
         is ActivityEvent.VisitFailed -> copy(feed = feed + FeedItem.VisitFailed(event.url, event.reason))
+        is ActivityEvent.Interacting -> copy(
+            feed = feed + FeedItem.Interacting(event.url, event.action),
+            interactUrl = event.url,
+        )
         LoopEvent.WrapUpNotice -> copy(feed = feed + FeedItem.WrapUpNotice)
         is LoopEvent.Done -> copy(feed = feed + FeedItem.Done(event.visitedPages))
     }

@@ -15,6 +15,7 @@ import ai.strawberry.settings.KeystoreKeyProvider
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
 import ai.strawberry.tools.FindOnPageTool
+import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
 import ai.strawberry.ui.AgentRunner
@@ -23,6 +24,7 @@ import ai.strawberry.ui.AssistSessionImpl
 import ai.strawberry.ui.ChatScreen
 import ai.strawberry.ui.ChatViewModel
 import ai.strawberry.ui.ChatsViewModel
+import ai.strawberry.ui.FeedItem
 import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.SettingsViewModel
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /** Top-level destinations; plain state navigation, no navigation library. */
@@ -60,6 +63,9 @@ class MainActivity : ComponentActivity() {
 
     /** Non-null while the user is browsing a page manually (login / check) over the current screen. */
     private var browserUrl by mutableStateOf<String?>(null)
+
+    /** False when the agent opened the tab; the engine is already driving that page. */
+    private var browserLoad by mutableStateOf(true)
 
     /** Activity scope: the run and its feed survive navigation between screens. */
     private lateinit var chatViewModel: ChatViewModel
@@ -89,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 val cache = PageCache()
                 val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
                 val registry = ToolRegistry(
-                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool()),
+                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)),
                 )
                 val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty(), sessionID(prefs))
                 val loop = AgentLoop(client, registry, cache = cache)
@@ -103,6 +109,14 @@ class MainActivity : ComponentActivity() {
         chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
         settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope, applicationContext)
 
+        // Live model list: every model the key can use, with FALLBACK while unknown or offline.
+        lifecycleScope.launch {
+            val key = secure.apiKey().orEmpty()
+            if (key.isBlank()) return@launch
+            runCatching { GoApiClient(GO_ENDPOINT, key, sessionID(prefs)).listModels() }
+                .onSuccess { ModelCatalog.update(it) }
+        }
+
         setContent {
             StrawberryTheme {
                 Surface(
@@ -112,6 +126,17 @@ class MainActivity : ComponentActivity() {
                     val chatState by chatViewModel.state.collectAsState()
                     val assistRequest = chatState.assistRequest
 
+                    // The agent waiting on a human check opens the assist screen by itself.
+                    LaunchedEffect(assistRequest) {
+                        if (assistRequest != null) screen = Screen.Assist
+                    }
+                    // The agent driving the shared browser opens the tab over whatever is showing.
+                    LaunchedEffect(chatState.interactUrl) {
+                        chatState.interactUrl?.let {
+                            browserLoad = false
+                            browserUrl = it
+                        }
+                    }
                     // A resolved assist request returns the human to the waiting chat.
                     LaunchedEffect(assistRequest, screen) {
                         if (screen == Screen.Assist && assistRequest == null) screen = Screen.Chat
@@ -135,7 +160,14 @@ class MainActivity : ComponentActivity() {
                             onBack = { screen = Screen.Home },
                             onNewChat = { chatViewModel.newChat() },
                             onAssist = { screen = Screen.Assist },
-                            onOpenUrl = { browserUrl = it },
+                            onOpenUrl = {
+                                browserLoad = true
+                                browserUrl = it
+                            },
+                            onOpenBrowser = {
+                                browserLoad = true
+                                browserUrl = lastVisitedUrl(chatState.feed) ?: ""
+                            },
                         )
                         Screen.Assist -> AssistScreen(
                             engine = engine,
@@ -163,6 +195,7 @@ class MainActivity : ComponentActivity() {
                             onBack = { browserUrl = null },
                             url = url,
                             manual = true,
+                            loadOnOpen = browserLoad,
                         )
                     }
                 }
@@ -177,6 +210,11 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString("opencode_session", id).apply()
         return id
     }
+
+    /** The browser tab opens on the newest page the agent touched, or blank for a fresh tab. */
+    private fun lastVisitedUrl(feed: List<FeedItem>): String? =
+        feed.filterIsInstance<FeedItem.Visiting>().lastOrNull()?.url
+            ?: feed.filterIsInstance<FeedItem.Interacting>().lastOrNull()?.url
 
     private companion object {
         const val PREFS = "strawberry"

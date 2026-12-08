@@ -554,6 +554,43 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `interacting events set the auto-open browse url and land in the feed`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_down"))
+                awaitCancellation()
+            }
+        }
+
+        vm.send("load the reviews")
+
+        val state = vm.state.value
+        assertEquals("https://shop.example/reviews", state.interactUrl)
+        assertTrue(state.feed.any { it is FeedItem.Interacting })
+    }
+
+    @Test
+    fun `a new run clears the previous interact url`() {
+        var calls = 0
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                if (calls++ == 0) {
+                    emit(ActivityEvent.Interacting("https://shop.example/reviews", "click"))
+                    awaitCancellation()
+                } else {
+                    "done"
+                }
+            }
+        }
+        vm.send("load the reviews")
+        vm.stop()
+
+        vm.send("again")
+
+        assertEquals(null, vm.state.value.interactUrl)
+    }
+
+    @Test
     fun `deleting a message removes its copied image`() {
 
         val app = RuntimeEnvironment.getApplication()
