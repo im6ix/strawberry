@@ -55,6 +55,19 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
     /** The shared WebView, for loads and page controls. Call on the main thread. */
     fun webView(): WebView = obtainWebView()
 
+    /** Destroys the hidden WebView on the main thread; safe when it was never created. */
+    suspend fun close() {
+        withContext(Dispatchers.Main.immediate) {
+            mutex.withLock {
+                current?.let { view ->
+                    current = null
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+            }
+        }
+    }
+
     /**
      * The shared WebView ready to be attached by Compose's AndroidView: visible, and detached
      * from any previous host so the one view can move screens in the same frame without hitting
