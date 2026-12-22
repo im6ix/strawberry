@@ -105,6 +105,25 @@ class ScheduleStoreTest {
     }
 
     @Test
+    fun `observation from an old revision records on the run but cannot replace newer baseline`() {
+        val store = ScheduleStore(app)
+        val baseline = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz 1", checkedAt = 100)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.MONITOR, "model-a", 200, baseline, now = 100,
+        )
+        val run = store.startRun(s.id, 1, 200, now = 200)
+        val newerBaseline = Observation(ObservationStatus.VERIFIED, "https://u.example", "q2", "Quiz 2", checkedAt = 250)
+        store.update(store.get(s.id)!!.copy(revision = 2, baseline = newerBaseline, updatedAt = 300))
+
+        val stale = Observation(ObservationStatus.VERIFIED, "https://u.example", "q3", "Quiz 3", checkedAt = 350)
+        assertTrue(store.recordObservation(run.id, s.id, stale, now = 360))
+
+        assertEquals(stale, store.getRun(run.id)!!.observation)
+        assertEquals(newerBaseline, store.get(s.id)!!.baseline)
+    }
+
+    @Test
     fun `clearAll removes schedules and runs`() {
         val store = ScheduleStore(app)
         val s = store.create(

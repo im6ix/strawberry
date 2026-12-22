@@ -218,9 +218,10 @@ class ScheduleStore(context: Context) :
         db.beginTransaction()
         try {
             var eligible = false
+            var runRevision = 0
             db.query(
                 "schedule_runs",
-                arrayOf("schedule_id", "status", "observation_status"),
+                arrayOf("schedule_id", "status", "observation_status", "revision"),
                 "id = ?",
                 arrayOf(runId.toString()),
                 null,
@@ -231,6 +232,7 @@ class ScheduleStore(context: Context) :
                     eligible = cursor.getLong(0) == scheduleId &&
                         cursor.getString(1) == RunStatus.RUNNING.db() &&
                         cursor.isNull(2)
+                    runRevision = cursor.getInt(3)
                 }
             }
             if (!eligible) return false
@@ -247,7 +249,12 @@ class ScheduleStore(context: Context) :
             // Only a verified observation replaces the persisted baseline.
             if (observation.status == ObservationStatus.VERIFIED) {
                 val scheduleValues = ContentValues().apply { putBaseline(observation) }
-                db.update("schedules", scheduleValues, "id = ?", arrayOf(scheduleId.toString()))
+                db.update(
+                    "schedules",
+                    scheduleValues,
+                    "id = ? AND revision = ?",
+                    arrayOf(scheduleId.toString(), runRevision.toString()),
+                )
             }
             db.setTransactionSuccessful()
             return true

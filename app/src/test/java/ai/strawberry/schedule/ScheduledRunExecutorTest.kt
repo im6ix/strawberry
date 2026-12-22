@@ -325,6 +325,41 @@ class ScheduledRunExecutorTest {
     }
 
     @Test
+    fun `schedule deleted during run exits quietly without throwing`() {
+        val schedule = makeSchedule()
+        val agent = RecordingAgent {
+            store.delete(schedule.id)
+            "answer for a deleted schedule"
+        }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        executeAndCollect(input(schedule), executor(factory))
+
+        assertTrue(store.runs(schedule.id).isEmpty())
+        assertTrue(chatStore.messages(chatId).isEmpty())
+        assertTrue(notifications().isEmpty())
+        assertTrue(scheduler.enqueuedNext.isEmpty())
+        assertTrue(agent.closed)
+    }
+
+    @Test
+    fun `failure after schedule deleted stays quiet`() {
+        val schedule = makeSchedule()
+        val agent = RecordingAgent {
+            store.delete(schedule.id)
+            throw IOException("offline")
+        }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        executeAndCollect(input(schedule), executor(factory))
+
+        assertTrue(chatStore.messages(chatId).isEmpty())
+        assertTrue(notifications().isEmpty())
+        assertTrue(scheduler.enqueuedNext.isEmpty())
+        assertTrue(agent.closed)
+    }
+
+    @Test
     fun `one-time success completes and disables without enqueueNext`() {
         val schedule = makeSchedule(kind = ScheduleKind.ONCE, runAt = due())
         val agent = RecordingAgent { "Reminder!" }

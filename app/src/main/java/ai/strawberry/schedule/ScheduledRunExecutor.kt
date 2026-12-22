@@ -44,7 +44,7 @@ class ScheduledRunExecutor(
 
             val current = scheduleStore.get(schedule.id)
             if (current == null || current.revision != input.revision) {
-                scheduleStore.finishRun(run.id, RunStatus.CANCELLED, now = clock.millis())
+                runCatching { scheduleStore.finishRun(run.id, RunStatus.CANCELLED, now = clock.millis()) }
                 return
             }
             if (current.mode == ScheduleMode.MONITOR && answer.trim().equals("NO_REPLY", ignoreCase = true)) {
@@ -96,7 +96,7 @@ class ScheduledRunExecutor(
     ) {
         val current = scheduleStore.get(schedule.id)
         if (current == null || current.revision != revision) {
-            scheduleStore.finishRun(run.id, RunStatus.CANCELLED, now = clock.millis())
+            runCatching { scheduleStore.finishRun(run.id, RunStatus.CANCELLED, now = clock.millis()) }
             return
         }
         val message = "I couldn't run \"${schedule.title}\" because ${reason.trimEnd('.')}."
