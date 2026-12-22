@@ -19,6 +19,8 @@ class ChallengeDetector {
         }
 
         val doc = Jsoup.parse(html)
+        if (looksLikeLogin(doc)) return ChallengeVerdict.Challenge("login required")
+
         val scriptCount = doc.select("script").size
         val bodyChars = doc.body().text().length
         if (scriptCount > MAX_SCRIPTS && bodyChars < MIN_BODY_TEXT_CHARS) {
@@ -28,7 +30,34 @@ class ChallengeDetector {
         return ChallengeVerdict.Ok
     }
 
+    /** A password/one-time-code field plus sign-in wording, so a change-password form stays readable. */
+    private fun looksLikeLogin(doc: org.jsoup.nodes.Document): Boolean {
+        val secretField = doc.select("input").any { input ->
+            if (input.hasAttr("hidden")) return@any false
+            val type = input.attr("type").lowercase()
+            val hint = (input.attr("name") + " " + input.attr("id") +
+                " " + input.attr("autocomplete")).lowercase()
+            type == "password" ||
+                input.attr("autocomplete").equals("one-time-code", ignoreCase = true) ||
+                hint.contains("otp") || hint.contains("one-time") || hint.contains("two-factor") ||
+                hint.contains("2fa") || hint.contains("verification_code")
+        }
+        if (!secretField) return false
+        val signals = buildString {
+            append(doc.title())
+            doc.select("h1, h2, h3, button, input[type=submit]").forEach {
+                append(' ').append(it.text()).append(' ').append(it.attr("value"))
+            }
+            doc.select("form[action]").forEach { append(' ').append(it.attr("action")) }
+        }.lowercase()
+        return LOGIN_SIGNALS.any { signals.contains(it) }
+    }
+
     private companion object {
+        val LOGIN_SIGNALS = listOf(
+            "sign in", "signin", "log in", "login", "authenticate", "authentication",
+            "verify", "verification", "two-factor", "2fa", "one-time", "security code",
+        )
         val MARKERS = listOf(
             "cf-chl",
             "turnstile",

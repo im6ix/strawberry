@@ -31,7 +31,7 @@ open class GoApiClient(
         .build()
 
     /** GET /models, derived from the chat endpoint; the gateway lists every model the key can use. */
-    open suspend fun listModels(): List<String> = withContext(Dispatchers.IO) {
+    open suspend fun listModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         val url = baseUrl.removeSuffix("/chat/completions") + "/models"
         val request = Request.Builder()
             .url(url)
@@ -42,7 +42,7 @@ open class GoApiClient(
         client.newCall(request).apply { timeout().timeout(15, TimeUnit.SECONDS) }.execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}: ${serverMessage(r)}")
             val data = JSONObject(r.body?.string().orEmpty()).getJSONArray("data")
-            (0 until data.length()).map { data.getJSONObject(it).getString("id") }
+            ModelCatalog.parse(data)
         }
     }
 

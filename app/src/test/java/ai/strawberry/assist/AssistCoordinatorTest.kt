@@ -4,9 +4,12 @@ import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.browse.WebViewResult
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,10 +28,17 @@ class AssistCoordinatorTest {
     private class FakeEngine(context: Context) : AndroidWebViewEngine(context) {
         val loads = mutableListOf<Pair<String, Boolean>>()
         var result: WebViewResult = WebViewResult.Error("unset")
+        var gate: CompletableDeferred<WebViewResult>? = null
+        var cancelled = false
 
         override suspend fun load(url: String, visible: Boolean): WebViewResult {
             loads += url to visible
-            return result
+            return try {
+                gate?.await() ?: result
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
         }
     }
 
@@ -38,40 +48,87 @@ class AssistCoordinatorTest {
         }
 
     @Test
-    fun `request pauses until assist state set and returns true`() = runBlocking {
-        val engine = engine()
+    fun `request starts the visible load and resumes true when the human clears it`() = runBlocking {
+        val engine = engine().apply { gate = CompletableDeferred() }
         val coordinator = AssistCoordinator(engine, this)
 
         var returned: Boolean? = null
         val waiter = launch { returned = coordinator.request(url) }
 
         val assist = coordinator.request.first { it != null }!!
+        yield()
         assertEquals(url, assist.url)
+        assertEquals("the pending page is loading in the visible WebView", listOf(url to true), engine.loads)
         assertNull(returned)
         assertTrue(waiter.isActive)
 
-        coordinator.onAssistTapped()
+        engine.gate!!.complete(engine.result)
         waiter.join()
 
         assertEquals(true, returned)
-        assertEquals(listOf(url to true), engine.loads)
         assertNull(coordinator.request.value)
     }
 
     @Test
-    fun `cancel returns false`() = runBlocking {
-        val engine = engine()
+    fun `tapping while the visible load is in flight does not start a second load`() = runBlocking {
+        val engine = engine().apply { gate = CompletableDeferred() }
         val coordinator = AssistCoordinator(engine, this)
 
         var returned: Boolean? = null
         val waiter = launch { returned = coordinator.request(url) }
-
         coordinator.request.first { it != null }
+
+        coordinator.onAssistTapped()
+        coordinator.onAssistTapped()
+        yield()
+
+        assertEquals(listOf(url to true), engine.loads)
+
+        engine.gate!!.complete(engine.result)
+        waiter.join()
+        assertEquals(true, returned)
+    }
+
+    @Test
+    fun `cancel returns false and aborts the waiting visible load`() = runBlocking {
+        val engine = engine().apply { gate = CompletableDeferred() }
+        val coordinator = AssistCoordinator(engine, this)
+
+        var returned: Boolean? = null
+        val waiter = launch { returned = coordinator.request(url) }
+        coordinator.request.first { it != null }
+        yield()
+
         coordinator.cancel()
         waiter.join()
+        yield()
 
         assertEquals(false, returned)
-        assertEquals(0, engine.loads.size)
+        assertTrue("in-flight page load should be cancelled", engine.cancelled)
+        assertNull(coordinator.request.value)
+    }
+
+    @Test
+    fun `a blocked result stays pending so Continue can retry`() = runBlocking {
+        val engine = engine().apply { result = WebViewResult.Blocked("captcha") }
+        val coordinator = AssistCoordinator(engine, this)
+
+        var returned: Boolean? = null
+        val waiter = launch { returned = coordinator.request(url) }
+        coordinator.request.first { it != null }
+        yield()
+
+        assertNull("a still-blocked page must not fail the assist request", returned)
+        assertEquals(listOf(url to true), engine.loads)
+
+        // Allow a retry after the first attempt finishes.
+        engine.gate = CompletableDeferred()
+        coordinator.onAssistTapped()
+        yield()
+        engine.gate!!.complete(WebViewResult.Extracted(ExtractedPage("", url, "Cleared", "text", emptyList())))
+        waiter.join()
+
+        assertEquals(true, returned)
         assertNull(coordinator.request.value)
     }
 }

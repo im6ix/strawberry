@@ -67,7 +67,7 @@ class ChatViewModelTest {
     private fun viewModel(
         assist: AssistSession = FakeAssist(),
         store: ChatStore = ChatStore(RuntimeEnvironment.getApplication()),
-        defaultModel: () -> String = { ModelCatalog.DEFAULT_MODEL },
+        defaultModel: () -> String = { ModelCatalog.defaultId },
         runner: (AssistGateway) -> AgentRunner,
     ): ChatViewModel = ChatViewModel(
         store = store,
@@ -118,6 +118,29 @@ class ChatViewModelTest {
         assertEquals("Rust headless browsers", state.answer)
         assertFalse(state.isRunning)
         assertNull(state.assistRequest)
+    }
+
+    @Test
+    fun `tool call preamble is cleared before the final answer streams`() {
+        val gate = CompletableDeferred<Unit>()
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(LoopEvent.AnswerDelta("Let me look that up."))
+                emit(LoopEvent.ToolStarted("visit", JSONObject().put("url", "https://a.example")))
+                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
+                gate.await()
+                emit(LoopEvent.AnswerDelta("Final answer."))
+                "Final answer."
+            }
+        }
+
+        vm.send("find it")
+        assertEquals("preamble must not linger as the answer", "", vm.state.value.answer)
+
+        gate.complete(Unit)
+        val state = vm.await { it.answer == "Final answer." && !it.isRunning }
+        assertEquals("Final answer.", state.answer)
+        assertEquals(listOf(StoredMessage("user", "find it"), StoredMessage("assistant", "Final answer.")), state.transcript)
     }
 
     @Test
@@ -274,7 +297,10 @@ class ChatViewModelTest {
         vm.send("keep visiting")
 
         val state = vm.state.value
-        assertEquals(20, state.feed.count { it is FeedItem.ToolFinished })
+        assertEquals(
+            AgentLoop.DEFAULT_MAX_TOOL_CALLS,
+            state.feed.count { it is FeedItem.ToolFinished },
+        )
         assertTrue(state.feed.any { it is FeedItem.WrapUpNotice })
         assertTrue(state.feed.last() is FeedItem.Done)
         assertFalse(state.isRunning)
@@ -487,23 +513,34 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `deleteMessage removes the first stored match and updates the transcript`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+    fun `deleteMessage removes exactly the indexed duplicate row and its image`() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = File(app.filesDir, "first-${System.nanoTime()}.jpg").apply { writeBytes(byteArrayOf(1)) }
+        val second = File(app.filesDir, "second-${System.nanoTime()}.jpg").apply { writeBytes(byteArrayOf(2)) }
+        val store = ChatStore(app)
         val chat = store.newChat()
-        store.saveMessage(chat, "user", "duplicate")
-        store.saveMessage(chat, "user", "duplicate")
+        store.saveMessage(chat, "user", "duplicate", first.absolutePath, "image/jpeg")
+        store.saveMessage(chat, "user", "duplicate", second.absolutePath, "image/jpeg")
         store.saveMessage(chat, "assistant", "answer")
         val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
         vm.open(chat)
 
-        vm.deleteMessage(chat, "user", "duplicate")
+        vm.deleteMessage(chat, 1)
 
+        assertTrue("untouched duplicate image stays", first.exists())
+        assertFalse("deleted row's image is removed", second.exists())
         assertEquals(
-            listOf(StoredMessage("user", "duplicate"), StoredMessage("assistant", "answer")),
+            listOf(
+                StoredMessage("user", "duplicate", first.absolutePath, "image/jpeg"),
+                StoredMessage("assistant", "answer"),
+            ),
             store.messages(chat),
         )
         assertEquals(
-            listOf(StoredMessage("user", "duplicate"), StoredMessage("assistant", "answer")),
+            listOf(
+                StoredMessage("user", "duplicate", first.absolutePath, "image/jpeg"),
+                StoredMessage("assistant", "answer"),
+            ),
             vm.state.value.transcript,
         )
     }
@@ -519,7 +556,7 @@ class ChatViewModelTest {
         val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
         vm.open(chat)
 
-        vm.editMessage("user", "second question")
+        vm.editMessage(2)
 
         assertEquals(
             listOf(StoredMessage("user", "first question"), StoredMessage("assistant", "first answer")),
@@ -529,6 +566,26 @@ class ChatViewModelTest {
             listOf(StoredMessage("user", "first question"), StoredMessage("assistant", "first answer")),
             vm.state.value.transcript,
         )
+    }
+
+    @Test
+    fun `editMessage on a duplicate prompt purges from that occurrence only`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "same question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.saveMessage(chat, "user", "same question")
+        store.saveMessage(chat, "assistant", "second answer")
+        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+
+        vm.editMessage(2)
+
+        assertEquals(
+            listOf(StoredMessage("user", "same question"), StoredMessage("assistant", "first answer")),
+            store.messages(chat),
+        )
+        assertEquals(store.messages(chat), vm.state.value.transcript)
     }
 
     @Test
@@ -544,7 +601,7 @@ class ChatViewModelTest {
         vm.open(chat)
         vm.send("second question")
 
-        vm.editMessage("user", "second question")
+        vm.editMessage(2)
 
         assertFalse(vm.state.value.isRunning)
         assertEquals(
@@ -591,25 +648,73 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `deleting a message removes its copied image`() {
-
-        val app = RuntimeEnvironment.getApplication()
-        val image = File(app.filesDir, "delete-me-${System.nanoTime()}.jpg")
-        image.writeBytes(byteArrayOf(1, 2, 3))
-        val store = ChatStore(app)
+    fun `recheck continues the same chat with a browser follow-up turn`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
-        store.saveMessage(chat, "user", "with image", image.absolutePath, "image/jpeg")
-        store.saveMessage(chat, "assistant", "answer")
-        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        store.saveMessage(chat, "user", "read the members page")
+        store.saveMessage(chat, "assistant", "That page needs a login.")
+        val turns = mutableListOf<ChatMessage>()
+        val histories = mutableListOf<List<ChatMessage>>()
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, turn, history, _ ->
+                turns += turn
+                histories += history
+                "Checked it after login."
+            }
+        }
         vm.open(chat)
 
-        vm.deleteMessage(chat, "user", "with image")
+        vm.recheck("https://site.example/members")
 
-        assertFalse(image.exists())
+        assertEquals(1, turns.size)
+        assertTrue(turns.single().content.contains("https://site.example/members"))
         assertEquals(
-            listOf(StoredMessage("assistant", "answer")),
-            vm.state.value.transcript,
+            listOf(
+                ChatMessage("user", "read the members page"),
+                ChatMessage("assistant", "That page needs a login."),
+            ),
+            histories.single(),
         )
+        assertEquals("Checked it after login.", vm.state.value.answer)
+        assertEquals(4, store.messages(chat).size)
+        assertEquals(chat, vm.state.value.chatId)
+    }
+
+    @Test
+    fun `clearing history resets the live chat and stops an active run`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "old question")
+        store.saveMessage(chat, "assistant", "old answer")
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, _, _ -> awaitCancellation() }
+        }
+        vm.open(chat)
+        vm.send("active question")
+        assertTrue(vm.state.value.isRunning)
+
+        vm.clearHistory()
+
+        assertTrue(store.summaries().isEmpty())
+        val state = vm.state.value
+        assertFalse(state.isRunning)
+        assertNull(state.chatId)
+        assertEquals("", state.answer)
+        assertTrue(state.transcript.isEmpty())
+        assertTrue(state.feed.isEmpty())
+        assertNull(state.assistRequest)
+        assertNull(state.interactUrl)
+    }
+
+    @Test
+    fun `run start time is recorded while running and cleared on stop`() {
+        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> awaitCancellation() } }
+
+        vm.send("go")
+        assertTrue("run start is recorded for the timer", vm.state.value.runStartedAt > 0L)
+
+        vm.stop()
+        assertEquals(0L, vm.state.value.runStartedAt)
     }
 
     @Test

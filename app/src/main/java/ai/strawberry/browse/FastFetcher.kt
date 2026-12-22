@@ -1,11 +1,10 @@
 package ai.strawberry.browse
 
+import ai.strawberry.net.DEFAULT_CALL_TIMEOUT_MS
+import ai.strawberry.net.awaitCall
+import ai.strawberry.net.mobileUserAgent
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -16,38 +15,33 @@ sealed class FastFetchResult {
     data class Error(val reason: String) : FastFetchResult()
 }
 
-class FastFetcher(private val client: OkHttpClient = defaultClient()) {
+class FastFetcher(
+    private val client: OkHttpClient = defaultClient(),
+    private val callTimeoutMs: Long = DEFAULT_CALL_TIMEOUT_MS,
+) {
 
     suspend fun fetch(url: String): FastFetchResult {
         // Bad URLs fail at Request.Builder; return them as data so no caller sees an exception.
         val request = try {
-            Request.Builder().url(url).header("User-Agent", MOBILE_UA).build()
+            Request.Builder().url(url).mobileUserAgent().build()
         } catch (e: IllegalArgumentException) {
             return FastFetchResult.Error("bad url: ${e.message}")
         }
 
-        return suspendCoroutine { continuation ->
-            client.newCall(request).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resume(FastFetchResult.Error(e.message ?: e.javaClass.simpleName))
+        return client.awaitCall(
+            request = request,
+            callTimeoutMs = callTimeoutMs,
+            onFailure = { e -> FastFetchResult.Error(e.message ?: e.javaClass.simpleName) },
+        ) { response ->
+            if (!response.isSuccessful) {
+                FastFetchResult.Error("HTTP ${response.code}")
+            } else {
+                try {
+                    FastFetchResult.Html(readCapped(response), response.code)
+                } catch (e: IOException) {
+                    FastFetchResult.Error(e.message ?: "read failed")
                 }
-
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        if (!it.isSuccessful) {
-                            continuation.resume(FastFetchResult.Error("HTTP ${it.code}"))
-                            return
-                        }
-                        val html = try {
-                            readCapped(it)
-                        } catch (e: IOException) {
-                            continuation.resume(FastFetchResult.Error(e.message ?: "read failed"))
-                            return
-                        }
-                        continuation.resume(FastFetchResult.Html(html, it.code))
-                    }
-                }
-            })
+            }
         }
     }
 
@@ -64,10 +58,8 @@ class FastFetcher(private val client: OkHttpClient = defaultClient()) {
 
     private companion object {
         const val MAX_BODY_BYTES = 2L * 1024 * 1024
-        const val MOBILE_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/131.0.0.0 Mobile Safari/537.36"
 
-        fun defaultClient() = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+        fun defaultClient() =
+            OkHttpClient.Builder().callTimeout(DEFAULT_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
     }
 }

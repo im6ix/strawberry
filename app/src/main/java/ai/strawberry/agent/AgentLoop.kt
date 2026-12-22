@@ -11,7 +11,7 @@ import org.json.JSONObject
 class AgentLoop(
     private val client: GoApiClient,
     private val registry: ToolRegistry,
-    private val maxToolCalls: Int = 20,
+    private val maxToolCalls: Int = DEFAULT_MAX_TOOL_CALLS,
     private val cache: PageCache = PageCache(),
 ) {
 
@@ -91,7 +91,9 @@ class AgentLoop(
         return answer
     }
 
-    private companion object {
-        const val CAP_ANSWER = "I reached the browsing step limit before finishing. Try a narrower request."
+    companion object {
+        /** Hard budget of tool calls per run; enough for multi-hop research without runaway loops. */
+        const val DEFAULT_MAX_TOOL_CALLS = 60
+        private const val CAP_ANSWER = "I reached the browsing step limit before finishing. Try a narrower request."
     }
 }

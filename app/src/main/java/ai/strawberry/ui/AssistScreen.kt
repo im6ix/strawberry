@@ -62,6 +62,7 @@ fun AssistScreen(
     onContinue: () -> Unit = {},
     manual: Boolean = false,
     loadOnOpen: Boolean = true,
+    onCheckAgain: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -115,6 +116,12 @@ fun AssistScreen(
 
         if (!manual) {
             AssistFooter(onContinue = onContinue, onStop = onStop)
+        } else {
+            BrowserFooter(
+                onCheckAgain = {
+                    onCheckAgain(engine.webView().url ?: url)
+                },
+            )
         }
     }
 }
@@ -127,7 +134,7 @@ private fun AssistHeader(onBack: () -> Unit, manual: Boolean) {
             .height(64.dp)
             .padding(horizontal = 16.dp),
     ) {
-        CircleButton(
+        CircleIconButton(
             glyph = "‹",
             description = "Back",
             onClick = onBack,
@@ -171,9 +178,9 @@ private fun BrowserChrome(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChromeGlyph("‹")
+                ChromeGlyph("‹", "Browser back") { engine.webView().goBack() }
                 Spacer(Modifier.width(8.dp))
-                ChromeGlyph("›")
+                ChromeGlyph("›", "Browser forward") { engine.webView().goForward() }
                 Spacer(Modifier.width(8.dp))
                 if (manual) {
                     AddressField(engine, address, Modifier.weight(1f))
@@ -207,7 +214,11 @@ private fun BrowserChrome(
                         )
                         Text(
                             text = "↻",
-                            modifier = Modifier.clearAndSetSemantics {},
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { engine.webView().reload() }
+                                .semantics { contentDescription = "Reload page" }
+                                .padding(4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         )
@@ -215,7 +226,7 @@ private fun BrowserChrome(
                 }
             }
             AndroidView(
-                factory = { engine.webView() },
+                factory = { engine.hostWebView() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -277,6 +288,20 @@ private fun AddressField(engine: AndroidWebViewEngine, address: String, modifier
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
+    }
+}
+
+@Composable
+private fun BrowserFooter(onCheckAgain: () -> Unit) {
+    Column(Modifier.padding(horizontal = 20.dp)) {
+        PrimaryAction(label = "Check page again", onClick = onCheckAgain)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Signed in or finished? Let Strawberry re-check this page now.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -365,48 +390,16 @@ private fun QuietAction(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ChromeGlyph(glyph: String) {
+private fun ChromeGlyph(glyph: String, description: String, onClick: () -> Unit) {
     Text(
         text = glyph,
-        modifier = Modifier.clearAndSetSemantics {},
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
-@Composable
-private fun CircleButton(
-    glyph: String,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val ring = if (focused) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .onFocusChanged { focused = it.isFocused }
-            .border(1.dp, ring, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = glyph,
-            modifier = Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-private fun hostOf(url: String): String {
-    if (url.isBlank()) return "about:blank"
-    return runCatching { java.net.URI(url).host }.getOrNull() ?: url
-}

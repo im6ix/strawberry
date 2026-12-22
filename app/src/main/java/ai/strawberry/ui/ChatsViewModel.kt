@@ -1,5 +1,6 @@
 package ai.strawberry.ui
 
+import ai.strawberry.AppPrefs
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.ChatSummary
 import android.content.SharedPreferences
@@ -34,9 +35,6 @@ class ChatsViewModel(
         _displayName.value = readDisplayName()
     }
 
-    private fun readDisplayName(): String = prefs.getString(DISPLAY_NAME, "").orEmpty()
+    private fun readDisplayName(): String = AppPrefs.displayName(prefs)
 
-    private companion object {
-        const val DISPLAY_NAME = "display_name"
-    }
 }

@@ -6,6 +6,8 @@ import ai.strawberry.agent.ToolResult
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -65,6 +67,7 @@ class ChatScreenTest {
     @After
     fun tearDown() {
         scope.cancel()
+        ModelCatalog.clear()
     }
 
     private fun viewModel(
@@ -446,6 +449,22 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `new chat clears an unsent composer draft`() {
+        val vm = viewModel { AgentRunner { _, _, _, _ -> "ok" } }
+        content(vm, onNewChat = { vm.newChat() })
+
+        compose.onNodeWithContentDescription("Message").performTextInput("unsent draft")
+        compose.onNodeWithContentDescription("Message").assertTextContains("unsent draft")
+
+        compose.onNodeWithContentDescription("New chat").performClick()
+        compose.waitForIdle()
+
+        val editable = compose.onNodeWithContentDescription("Message")
+            .fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("", editable)
+    }
+
+    @Test
     fun `header buttons invoke callbacks`() {
         var backs = 0
         var newChats = 0
@@ -461,6 +480,12 @@ class ChatScreenTest {
 
     @Test
     fun `vision warning covers stored images but respects vision models`() {
+        ModelCatalog.update(
+            listOf(
+                ModelInfo("deepseek-v4-flash", "DeepSeek V4 Flash", 1_000_000, false),
+                ModelInfo("gpt-5.6-luna", "GPT-5.6 Luna", 1_050_000, true),
+            ),
+        )
         val stored = listOf(StoredMessage("user", "photo", "/tmp/a.jpg", "image/jpeg"))
         val textOnly = listOf(StoredMessage("user", "text"))
 

@@ -49,6 +49,59 @@ class ChallengeDetectorTest {
     }
 
     @Test
+    fun `login form page is a challenge`() {
+        val html = """
+            <html><head><title>Sign in to Example</title></head><body>
+            <h1>Sign in</h1>
+            <form action="/login" method="post">
+              <input type="email" name="email">
+              <input type="password" name="password">
+              <button type="submit">Log in</button>
+            </form>
+            </body></html>
+        """.trimIndent()
+
+        val verdict = detector.inspect(html, 200)
+
+        assertTrue("expected Challenge, was $verdict", verdict is Challenge)
+        assertTrue((verdict as Challenge).reason.contains("login"))
+    }
+
+    @Test
+    fun `two factor verification step stays a challenge`() {
+        val html = """
+            <html><head><title>Two-factor authentication</title></head><body>
+            <h1>Verify it's you</h1>
+            <form action="/verify" method="post">
+              <input type="text" name="otp" autocomplete="one-time-code">
+              <button type="submit">Verify</button>
+            </form>
+            </body></html>
+        """.trimIndent()
+
+        val verdict = detector.inspect(html, 200)
+
+        assertTrue("expected Challenge, was $verdict", verdict is Challenge)
+    }
+
+    @Test
+    fun `change password form is still readable`() {
+        val html = """
+            <html><head><title>Account settings</title></head><body>
+            <h1>Change password</h1>
+            <form action="/account/password" method="post">
+              <input type="password" name="current">
+              <input type="password" name="next">
+              <button type="submit">Update password</button>
+            </form>
+            <p>Use at least twelve characters.</p>
+            </body></html>
+        """.trimIndent()
+
+        assertEquals(Ok, detector.inspect(html, 200))
+    }
+
+    @Test
     fun `empty js shell is empty shell`() {
         val verdict = detector.inspect(fixture("js_shell.html"), 200)
 

@@ -1,5 +1,6 @@
 package ai.strawberry.ui
 
+import ai.strawberry.AppPrefs
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
@@ -9,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
@@ -21,12 +23,14 @@ class SettingsViewModel(
     private val store: ChatStore,
     private val scope: CoroutineScope,
     private val context: Context,
+    private val onApiKeySaved: () -> Unit = {},
+    private val onHistoryCleared: () -> Unit = {},
 ) {
 
-    private val _displayName = MutableStateFlow(readDisplayName())
+    private val _displayName = MutableStateFlow(AppPrefs.displayName(prefs))
     val displayName: StateFlow<String> = _displayName.asStateFlow()
 
-    private val _defaultModelId = MutableStateFlow(readDefaultModel())
+    private val _defaultModelId = MutableStateFlow(AppPrefs.defaultModel(prefs))
     val defaultModelId: StateFlow<String> = _defaultModelId.asStateFlow()
 
     private val _hasApiKey = MutableStateFlow(secure.apiKey() != null)
@@ -37,11 +41,18 @@ class SettingsViewModel(
 
     init {
         scope.launch { refresh() }
+        scope.launch {
+            ModelCatalog.availableFlow.collect {
+                if (_defaultModelId.value.isBlank()) {
+                    _defaultModelId.value = AppPrefs.defaultModel(prefs)
+                }
+            }
+        }
     }
 
     /** Re-reads prefs and history, e.g. when the screen is entered after new chats. */
     fun refresh() {
-        _displayName.value = readDisplayName()
+        _displayName.value = AppPrefs.displayName(prefs)
         _chatCount.value = store.summaries().size
     }
 
@@ -50,16 +61,17 @@ class SettingsViewModel(
         if (key.isEmpty()) return
         secure.saveApiKey(key)
         _hasApiKey.value = secure.apiKey() != null
+        onApiKeySaved()
     }
 
     fun setDisplayName(n: String) {
         val name = n.trim()
-        prefs.edit().putString(DISPLAY_NAME, name).apply()
+        AppPrefs.setDisplayName(prefs, name)
         _displayName.value = name
     }
 
     fun setDefaultModel(id: String) {
-        prefs.edit().putString(DEFAULT_MODEL, id).apply()
+        AppPrefs.setDefaultModel(prefs, id)
         _defaultModelId.value = id
     }
 
@@ -67,15 +79,7 @@ class SettingsViewModel(
         store.clearAll()
         ImageStore.clear(context)
         _chatCount.value = store.summaries().size
+        onHistoryCleared()
     }
 
-    private fun readDisplayName(): String = prefs.getString(DISPLAY_NAME, "").orEmpty()
-
-    private fun readDefaultModel(): String =
-        prefs.getString(DEFAULT_MODEL, ModelCatalog.DEFAULT_MODEL) ?: ModelCatalog.DEFAULT_MODEL
-
-    private companion object {
-        const val DISPLAY_NAME = "display_name"
-        const val DEFAULT_MODEL = "default_model"
-    }
 }

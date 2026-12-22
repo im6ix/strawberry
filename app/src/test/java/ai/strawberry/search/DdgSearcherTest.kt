@@ -8,6 +8,12 @@ import kotlin.coroutines.startCoroutine
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -59,6 +65,35 @@ class DdgSearcherTest {
         assertTrue("expected no hits, was ${result.hits}", result.hits.isEmpty())
         assertNotNull("expected an error note", result.note)
         assertTrue("note should mention failure, was '${result.note}'", result.note!!.contains("failed"))
+    }
+
+    @Test
+    fun `search timeout returns failure note instead of hanging`() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val started = System.nanoTime()
+
+        val result = runSuspending {
+            DdgSearcher(OkHttpClient(), server.url("/lite/?q=").toString(), callTimeoutMs = 500)
+                .search("android battery life")
+        }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+
+        assertTrue(result.hits.isEmpty())
+        assertNotNull(result.note)
+        assertTrue(result.note!!.contains("failed"))
+        assertTrue("search took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun `cancelling search aborts the in-flight HTTP call`() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val searcher = DdgSearcher(OkHttpClient(), server.url("/lite/?q=").toString())
+
+        val job = launch(Dispatchers.IO) { searcher.search("android battery life") }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) { "request never arrived" }
+        withTimeout(5_000) { job.cancelAndJoin() }
+
+        assertTrue(job.isCancelled)
     }
 
     @Test

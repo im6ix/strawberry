@@ -70,7 +70,7 @@ class InteractTool(private val engine: WebViewEngine) : Tool {
 
         return when (val result = engine.interact(page.url, action, selector)) {
             is WebViewResult.Extracted -> {
-                val fresh = ctx.cache.replace(result.page)
+                val fresh = ctx.cache.replace(page, result.page)
                 ToolResult(
                     true,
                     JSONObject()

@@ -275,7 +275,7 @@ private fun SettingsHeader(onBack: () -> Unit) {
             .height(64.dp)
             .padding(horizontal = 16.dp),
     ) {
-        CircleButton(
+        CircleIconButton(
             glyph = "‹",
             description = "Back",
             onClick = onBack,
@@ -286,38 +286,6 @@ private fun SettingsHeader(onBack: () -> Unit) {
             modifier = Modifier.align(Alignment.Center),
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun CircleButton(
-    glyph: String,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val ring = if (focused) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .onFocusChanged { focused = it.isFocused }
-            .border(1.dp, ring, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = glyph,
-            modifier = Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -397,6 +365,7 @@ private fun AgentCard(
     onModel: (String) -> Unit,
 ) {
     val model = ModelCatalog.prettify(defaultModelId)
+    val models by ModelCatalog.availableFlow.collectAsState()
     SettingsCard {
         if (editingKey) {
             KeyEditor(onSave = onSaveKey, onCancel = onCancelKey)
@@ -445,7 +414,7 @@ private fun AgentCard(
                 onDismissRequest = { onModelMenu(false) },
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                ModelCatalog.available.forEach { info ->
+                models.forEach { info ->
                     DropdownMenuItem(
                         text = {
                             Text(

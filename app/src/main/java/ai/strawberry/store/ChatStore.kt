@@ -69,13 +69,15 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         writableDatabase.insertOrThrow("messages", null, values)
     }
 
-    /** Deletes only the lowest-id row matching the exact message; duplicate prompts keep their later copy. */
-    fun deleteMessage(chatId: Long, role: String, content: String) {
-        writableDatabase.execSQL(
-            "DELETE FROM messages WHERE id = (" +
-                "SELECT id FROM messages WHERE chat_id = ? AND role = ? AND content = ? ORDER BY id ASC LIMIT 1)",
-            arrayOf<Any>(chatId, role, content),
-        )
+    private fun rowIdAt(chatId: Long, index: Int): Long? = readableDatabase.rawQuery(
+        "SELECT id FROM messages WHERE chat_id = ? ORDER BY id ASC LIMIT 1 OFFSET ?",
+        arrayOf(chatId.toString(), index.toString()),
+    ).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    /** Deletes exactly the row at [index] (0-based in insertion order), even with duplicate text. */
+    fun deleteMessageAt(chatId: Long, index: Int) {
+        val id = rowIdAt(chatId, index) ?: return
+        writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
     }
 
     fun messages(chatId: Long): List<StoredMessage> {
@@ -141,14 +143,11 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     /**
-     * Deletes the first row matching (role, content) by ascending id AND every later row in the
-     * same chat. Used by Edit: the rest of the thread is stale once a prompt changes.
+     * Deletes the row at [index] and every later row in the same chat. Used by Edit: the rest of
+     * the thread is stale once a prompt changes, and duplicate prompts must not shift the target.
      */
-    fun deleteFrom(chatId: Long, role: String, content: String) {
-        val id = readableDatabase.rawQuery(
-            "SELECT id FROM messages WHERE chat_id = ? AND role = ? AND content = ? ORDER BY id ASC LIMIT 1",
-            arrayOf(chatId.toString(), role, content),
-        ).use { if (it.moveToFirst()) it.getLong(0) else return }
+    fun deleteFromAt(chatId: Long, index: Int) {
+        val id = rowIdAt(chatId, index) ?: return
         writableDatabase.delete("messages", "chat_id = ? AND id >= ?", arrayOf(chatId.toString(), id.toString()))
     }
 

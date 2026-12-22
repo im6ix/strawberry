@@ -33,9 +33,16 @@ class PageCache {
         return stored
     }
 
-    /** Overwrites the cached text after interact() re-read the same page. */
-    fun replace(page: ExtractedPage): ExtractedPage {
-        val stored = page.copy(pageId = get(page.url)?.pageId ?: page.pageId)
+    /**
+     * Overwrites the cached page after interact() re-read it. The stable page_id is preserved
+     * even when a click navigated to a new URL; the old URL alias is dropped so getById finds
+     * the fresh content exactly once.
+     */
+    fun replace(previous: ExtractedPage, page: ExtractedPage): ExtractedPage {
+        val id = get(page.url)?.pageId
+            ?: previous.pageId.ifBlank { "p${byUrl.size + 1}" }
+        if (previous.url != page.url) byUrl.remove(previous.url)
+        val stored = page.copy(pageId = id)
         byUrl[stored.url] = stored
         return stored
     }

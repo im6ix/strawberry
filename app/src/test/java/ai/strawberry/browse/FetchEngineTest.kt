@@ -113,6 +113,28 @@ class FetchEngineTest {
     }
 
     @Test
+    fun `login page asks assist and resumes with the authenticated page`() {
+        val loginHtml = """
+            <html><head><title>Sign in</title></head><body>
+            <form action="/login"><h1>Sign in</h1>
+            <input type="password" name="password"><button>Log in</button></form>
+            </body></html>
+        """.trimIndent()
+        val fast = FakeFast { FastFetchResult.Html(loginHtml, 200) }
+        val authenticated = ExtractedPage("", url, "Members only", "welcome back", emptyList())
+        val web = FakeWeb(WebViewResult.Blocked("login required"), WebViewResult.Extracted(authenticated))
+        val assist = FakeAssist(grant = true)
+        val events = mutableListOf<ActivityEvent>()
+
+        val outcome = fetch(engine(fast, web, assist = assist), events = events)
+
+        assertEquals("Members only", (outcome as PageOutcome.Extracted).page.title)
+        assertEquals(listOf(url to false, url to true), web.loads)
+        assertEquals(listOf(url), assist.requests)
+        assertEquals(listOf(ActivityEvent.Stuck(url), ActivityEvent.Resumed(url)), events)
+    }
+
+    @Test
     fun `empty shell routes to webview`() {
         val shellHtml = "<html><body><div id=\"root\"></div>" +
             "<script>1</script><script>2</script><script>3</script>" +

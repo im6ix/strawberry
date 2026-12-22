@@ -8,6 +8,7 @@ import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
+import ai.strawberry.browse.WebViewCookieJar
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.search.DdgSearcher
@@ -29,13 +30,13 @@ import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
-import android.content.SharedPreferences
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -80,12 +81,15 @@ class MainActivity : ComponentActivity() {
         )
 
         val store = ChatStore(applicationContext)
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val prefs = getSharedPreferences(AppPrefs.FILE, MODE_PRIVATE)
         val secure = SecurePrefs(prefs, KeystoreKeyProvider())
         val engine = AndroidWebViewEngine(this)
         val coordinator = AssistCoordinator(engine)
         val http = OkHttpClient()
-        val fast = FastFetcher(http)
+        // Fast page fetches share the WebView cookie jar so a browser login authenticates the
+        // agent's re-check; DDG search keeps the plain client and carries no site cookies.
+        val pageHttp = http.newBuilder().cookieJar(WebViewCookieJar()).build()
+        val fast = FastFetcher(pageHttp)
         val searcher = DdgSearcher(http)
 
         chatViewModel = ChatViewModel(
@@ -97,25 +101,38 @@ class MainActivity : ComponentActivity() {
                 val registry = ToolRegistry(
                     listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)),
                 )
-                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty(), sessionID(prefs))
+                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
                 val loop = AgentLoop(client, registry, cache = cache)
                 AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
             },
             assist = AssistSessionImpl(engine, coordinator),
             defaultModel = {
-                prefs.getString("default_model", null) ?: ModelCatalog.DEFAULT_MODEL
+                AppPrefs.defaultModel(prefs)
             },
         )
-        chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
-        settingsViewModel = SettingsViewModel(prefs, secure, store, lifecycleScope, applicationContext)
-
-        // Live model list: every model the key can use, with FALLBACK while unknown or offline.
-        lifecycleScope.launch {
+        // Live model list: every model the key can use, with its metadata from /models.
+        // Re-run when a key is saved so the first-run key entry populates the picker immediately.
+        val refreshModels: () -> Unit = {
             val key = secure.apiKey().orEmpty()
-            if (key.isBlank()) return@launch
-            runCatching { GoApiClient(GO_ENDPOINT, key, sessionID(prefs)).listModels() }
-                .onSuccess { ModelCatalog.update(it) }
+            if (key.isNotBlank()) {
+                lifecycleScope.launch {
+                    runCatching { GoApiClient(GO_ENDPOINT, key, AppPrefs.sessionId(prefs)).listModels() }
+                        .onSuccess { ModelCatalog.update(it) }
+                }
+            }
         }
+        refreshModels()
+
+        chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
+        settingsViewModel = SettingsViewModel(
+            prefs = prefs,
+            secure = secure,
+            store = store,
+            scope = lifecycleScope,
+            context = applicationContext,
+            onApiKeySaved = refreshModels,
+            onHistoryCleared = { chatViewModel.clearHistory() },
+        )
 
         setContent {
             StrawberryTheme {
@@ -126,15 +143,22 @@ class MainActivity : ComponentActivity() {
                     val chatState by chatViewModel.state.collectAsState()
                     val assistRequest = chatState.assistRequest
 
-                    // The agent waiting on a human check opens the assist screen by itself.
+                    // The agent waiting on a human check opens the assist screen by itself and
+                    // replaces any manual/agent browser overlay sharing the same WebView.
                     LaunchedEffect(assistRequest) {
-                        if (assistRequest != null) screen = Screen.Assist
+                        if (assistRequest != null) {
+                            browserUrl = null
+                            screen = Screen.Assist
+                        }
                     }
                     // The agent driving the shared browser opens the tab over whatever is showing.
                     LaunchedEffect(chatState.interactUrl) {
-                        chatState.interactUrl?.let {
+                        val url = chatState.interactUrl
+                        if (url != null && chatState.assistRequest == null) {
                             browserLoad = false
-                            browserUrl = it
+                            browserUrl = url
+                        } else if (url == null && !browserLoad) {
+                            browserUrl = null
                         }
                     }
                     // A resolved assist request returns the human to the waiting chat.
@@ -169,17 +193,22 @@ class MainActivity : ComponentActivity() {
                                 browserUrl = lastVisitedUrl(chatState.feed) ?: ""
                             },
                         )
-                        Screen.Assist -> AssistScreen(
-                            engine = engine,
-                            onStop = {
-                                chatViewModel.stop()
-                                screen = Screen.Chat
-                            },
-                            onBack = { screen = Screen.Chat },
-                            url = assistRequest?.url.orEmpty(),
-                            // Retry the existing visible load; the coordinator owns detection.
-                            onContinue = { coordinator.onAssistTapped() },
-                        )
+                        Screen.Assist -> if (browserUrl == null) {
+                            AssistScreen(
+                                engine = engine,
+                                onStop = {
+                                    chatViewModel.stop()
+                                    screen = Screen.Chat
+                                },
+                                onBack = { screen = Screen.Chat },
+                                url = assistRequest?.url.orEmpty(),
+                                // Retry the existing visible load; the coordinator owns detection.
+                                onContinue = { coordinator.onAssistTapped() },
+                            )
+                        } else {
+                            // A manual overlay owns the single shared WebView for this frame.
+                            Box(Modifier.fillMaxSize())
+                        }
                         Screen.Settings -> SettingsScreen(
                             vm = settingsViewModel,
                             onBack = { screen = Screen.Home },
@@ -196,19 +225,15 @@ class MainActivity : ComponentActivity() {
                             url = url,
                             manual = true,
                             loadOnOpen = browserLoad,
+                            onCheckAgain = { target ->
+                                browserUrl = null
+                                chatViewModel.recheck(target)
+                            },
                         )
                     }
                 }
             }
         }
-    }
-
-    /** Stable per-install session id; the zen gateway routes by it and 400s without it. */
-    private fun sessionID(prefs: SharedPreferences): String {
-        prefs.getString("opencode_session", null)?.let { return it }
-        val id = java.util.UUID.randomUUID().toString()
-        prefs.edit().putString("opencode_session", id).apply()
-        return id
     }
 
     /** The browser tab opens on the newest page the agent touched, or blank for a fresh tab. */
@@ -217,7 +242,6 @@ class MainActivity : ComponentActivity() {
             ?: feed.filterIsInstance<FeedItem.Interacting>().lastOrNull()?.url
 
     private companion object {
-        const val PREFS = "strawberry"
         const val GO_ENDPOINT = "https://opencode.ai/zen/go/v1/chat/completions"
     }
 }

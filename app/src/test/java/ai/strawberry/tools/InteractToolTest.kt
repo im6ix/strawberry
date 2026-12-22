@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +79,29 @@ class InteractToolTest {
 
         assertFalse(result.ok)
         assertTrue(result.json.getString("error").contains("page_id"))
+    }
+
+    @Test
+    fun `click navigation keeps the same page id and replaces the cached page`() = runTest {
+        val engine = FakeEngine()
+        engine.result = WebViewResult.Extracted(
+            ExtractedPage("", "https://shop.example/reviews/2", "Next page", "newly loaded text", emptyList()),
+        )
+        val ctx = context()
+        val args = JSONObject()
+            .put("page_id", "p1")
+            .put("action", "click")
+            .put("selector", "button.next")
+
+        val result = InteractTool(engine).execute(args, ctx)
+
+        assertTrue(result.json.toString(), result.ok)
+        assertEquals("p1", result.json.getString("page_id"))
+        val cached = ctx.cache.getById("p1")!!
+        assertEquals("https://shop.example/reviews/2", cached.url)
+        assertEquals("newly loaded text", cached.text)
+        assertNull("old URL alias must not shadow the updated page", ctx.cache.get("https://shop.example/reviews"))
+        assertEquals(1, ctx.cache.size)
     }
 
     @Test

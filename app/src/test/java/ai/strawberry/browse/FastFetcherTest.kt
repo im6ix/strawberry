@@ -8,6 +8,12 @@ import kotlin.coroutines.startCoroutine
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -92,6 +98,32 @@ class FastFetcherTest {
 
         assertTrue("expected Error, was $result", result is FastFetchResult.Error)
         assertTrue("fetch took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun `per-call timeout applies even with a shared default client`() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val started = System.nanoTime()
+
+        val result = runSuspending {
+            FastFetcher(OkHttpClient(), callTimeoutMs = 500).fetch(server.url("/slow").toString())
+        }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+
+        assertTrue("expected Error, was $result", result is FastFetchResult.Error)
+        assertTrue("fetch took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun `cancelling fetch aborts the in-flight HTTP call`() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val fetcher = FastFetcher(OkHttpClient())
+
+        val job = launch(Dispatchers.IO) { fetcher.fetch(server.url("/held").toString()) }
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) { "request never arrived" }
+        withTimeout(5_000) { job.cancelAndJoin() }
+
+        assertTrue(job.isCancelled)
     }
 
     @Test

@@ -146,17 +146,6 @@ class AppFlowTest {
     }
 
     @Test
-    fun `a pending assist request auto-opens the assist screen`() {
-        compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
-        val vm = compose.activity.chatViewModel()
-
-        vm.pushState(vm.state.value.copy(assistRequest = AssistRequest("https://cf.example")))
-
-        compose.onNodeWithText("Help needed").assertIsDisplayed()
-        compose.onNodeWithText("cf.example").assertIsDisplayed()
-    }
-
-    @Test
     fun `an interact url auto-opens the browser overlay over the chat`() {
         compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
         val vm = compose.activity.chatViewModel()
@@ -171,6 +160,20 @@ class AppFlowTest {
         compose.onAllNodesWithContentDescription("Back").onLast().performClick()
         compose.onNodeWithTag("assist-chrome").assertDoesNotExist()
         compose.onNodeWithText("Chat").assertIsDisplayed()
+    }
+
+    @Test
+    fun `pending assist replaces an agent browser overlay without double-hosting the webview`() {
+        compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
+        val vm = compose.activity.chatViewModel()
+
+        vm.pushState(vm.state.value.copy(interactUrl = "https://shop.example/reviews"))
+        compose.onNodeWithText("Browser").assertIsDisplayed()
+
+        vm.pushState(vm.state.value.copy(assistRequest = AssistRequest("https://cf.example")))
+        compose.onNodeWithText("Help needed").assertIsDisplayed()
+        compose.onNodeWithText("cf.example").assertIsDisplayed()
+        compose.onNodeWithTag("assist-chrome").assertIsDisplayed()
     }
 
     @Test

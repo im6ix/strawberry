@@ -1,5 +1,6 @@
 package ai.strawberry.net
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,67 +8,56 @@ import org.junit.Test
 
 class ModelCatalogTest {
 
-    @Test
-    fun `prettify uses the curated display name`() {
-        assertEquals("DeepSeek V4.1 Flash", ModelCatalog.prettify("deepseek-v4.1-flash"))
+    private val chat = ModelInfo("alpha-model", "Alpha Model", 200_000, false)
+    private val vision = ModelInfo("vision-model", "Vision Model", 1_000_000, true)
+
+    @After
+    fun tearDown() {
+        ModelCatalog.clear()
     }
 
     @Test
-    fun `prettify title-cases unknown ids`() {
+    fun `prettify uses the discovered display name`() {
+        ModelCatalog.update(listOf(chat))
+
+        assertEquals("Alpha Model", ModelCatalog.prettify("alpha-model"))
+    }
+
+    @Test
+    fun `prettify title-cases ids not in the catalog`() {
         assertEquals("Made Up Model", ModelCatalog.prettify("made-up-model"))
     }
 
     @Test
-    fun `sorted puts favorites first then id`() {
-        val ids = ModelCatalog.sorted(ModelCatalog.FALLBACK).map { it.id }
+    fun `update preserves gateway order and drops duplicates`() {
+        ModelCatalog.update(listOf(chat, vision, chat))
 
-        assertEquals(ModelCatalog.FALLBACK.distinct().size, ids.size)
-        assertEquals(
-            listOf(
-                "deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3", "kimi-k3",
-                "minimax-m3", "qwen3.8-flash", "grok-4.6", "gpt-5.6-luna",
-                "deepseek-v4-flash", "glm-5.1", "glm-5.2", "hy3",
-                "kimi-k2.7-code", "longcat-2.0", "mimo-v2.5",
-            ),
-            ids,
-        )
+        assertEquals(listOf("alpha-model", "vision-model"), ModelCatalog.available.map { it.id })
+        assertEquals("alpha-model", ModelCatalog.defaultId)
     }
 
     @Test
-    fun `sorted fills display context and vision`() {
-        val info = ModelCatalog.sorted(listOf("deepseek-v4-pro")).single()
+    fun `metadata lookups come from the discovered model`() {
+        ModelCatalog.update(listOf(chat, vision))
 
-        assertEquals("DeepSeek V4 Pro", info.display)
-        assertEquals(1_000_000, info.context)
-        assertFalse(info.vision)
+        assertEquals(200_000, ModelCatalog.contextWindow("alpha-model"))
+        assertFalse(ModelCatalog.visionSupported("alpha-model"))
+        assertTrue(ModelCatalog.visionSupported("vision-model"))
     }
 
     @Test
-    fun `context window defaults for unknown ids`() {
-        assertEquals(1_000_000, ModelCatalog.contextWindow("deepseek-v4-pro"))
+    fun `unknown models use conservative defaults`() {
         assertEquals(128_000, ModelCatalog.contextWindow("made-up-model"))
+        assertFalse(ModelCatalog.visionSupported("made-up-model"))
     }
 
     @Test
-    fun `vision heuristic`() {
-        assertTrue(ModelCatalog.visionSupported("gpt-5.6-luna"))
-        assertTrue(ModelCatalog.visionSupported("deepseek-v4-flash-vision-exp"))
-        assertFalse(ModelCatalog.visionSupported("deepseek-v4-flash"))
-    }
+    fun `available flow carries discovered models and clears`() {
+        ModelCatalog.update(listOf(chat))
+        assertEquals(listOf("alpha-model"), ModelCatalog.availableFlow.value.map { it.id })
 
-    @Test
-    fun `available uses discovered models and falls back when empty`() {
-        try {
-            ModelCatalog.update(listOf("made-up-model"))
-            assertEquals(listOf("made-up-model"), ModelCatalog.available.map { it.id })
-
-            ModelCatalog.update(emptyList())
-            assertEquals(
-                ModelCatalog.sorted(ModelCatalog.FALLBACK).map { it.id },
-                ModelCatalog.available.map { it.id },
-            )
-        } finally {
-            ModelCatalog.update(emptyList())
-        }
+        ModelCatalog.clear()
+        assertTrue(ModelCatalog.available.isEmpty())
+        assertTrue(ModelCatalog.availableFlow.value.isEmpty())
     }
 }

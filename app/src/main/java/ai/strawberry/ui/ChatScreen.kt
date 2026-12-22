@@ -45,7 +45,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,16 +121,16 @@ fun ChatScreen(
     val state by vm.state.collectAsState()
     var composerText by rememberSaveable { mutableStateOf("") }
     var attachment by remember { mutableStateOf<StoredAttachment?>(null) }
-    var pendingDelete by remember { mutableStateOf<StoredMessage?>(null) }
+    var pendingDelete by remember { mutableStateOf<IndexedValue<StoredMessage>?>(null) }
     var visionPrompt by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val context = LocalContext.current
-    val elapsed = rememberElapsedSeconds(state.isRunning)
+    val elapsed = rememberElapsedSeconds(state.isRunning, state.runStartedAt)
     val listState = rememberLazyListState()
 
     BackHandler(onBack = onBack)
 
-    val rows = state.transcript.filter { it.role == "user" || it.role == "assistant" }
+    val rows = state.transcript.withIndex().filter { it.value.role == "user" || it.value.role == "assistant" }
     val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
     val showAnswer = state.isRunning && state.answer.isNotEmpty()
     val showFeed = state.feed.isNotEmpty()
@@ -138,8 +138,12 @@ fun ChatScreen(
     var following by remember { mutableStateOf(true) }
     var autoScrolling by remember { mutableStateOf(false) }
 
-    // Opening a chat lands on its newest content.
+    // Opening or starting a fresh chat resets the composer and lands on the newest content.
     LaunchedEffect(state.chatId) {
+        composerText = ""
+        attachment = null
+        pendingDelete = null
+        visionPrompt = null
         following = true
         if (endIndex < 0) return@LaunchedEffect
         autoScrolling = true
@@ -202,7 +206,17 @@ fun ChatScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        ChatHeader(onBack = onBack, onNewChat = onNewChat, onOpenBrowser = onOpenBrowser)
+        ChatHeader(
+            onBack = onBack,
+            onNewChat = {
+                composerText = ""
+                attachment = null
+                pendingDelete = null
+                visionPrompt = null
+                onNewChat()
+            },
+            onOpenBrowser = onOpenBrowser,
+        )
 
         // A pending hand-off can outlive the chat that raised it; keep a way back to Assist.
         state.assistRequest?.takeIf { request ->
@@ -226,16 +240,17 @@ fun ChatScreen(
             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            itemsIndexed(rows) { _, message ->
+            items(rows, key = { it.index }) { indexed ->
+                val message = indexed.value
                 if (message.role == "user") {
                     UserMessageRow(
                         message = message,
                         onEdit = { content ->
-                            vm.editMessage("user", content)
+                            vm.editMessage(indexed.index)
                             composerText = content
                             focusRequester.requestFocus()
                         },
-                        onDelete = { pendingDelete = it },
+                        onDelete = { pendingDelete = indexed },
                     )
                 } else {
                     MarkdownText(message.content, Modifier.fillMaxWidth())
@@ -301,7 +316,8 @@ fun ChatScreen(
         )
     }
 
-    pendingDelete?.let { message ->
+    pendingDelete?.let { pending ->
+        val message = pending.value
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete message?", style = MaterialTheme.typography.titleMedium) },
@@ -314,7 +330,7 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    state.chatId?.let { vm.deleteMessage(it, message.role, message.content) }
+                    state.chatId?.let { vm.deleteMessage(it, pending.index) }
                     pendingDelete = null
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.primary)
@@ -402,7 +418,7 @@ private fun ChatHeader(onBack: () -> Unit, onNewChat: () -> Unit, onOpenBrowser:
             .height(64.dp)
             .padding(horizontal = 16.dp),
     ) {
-        RoundIconButton(
+        CircleIconButton(
             glyph = "‹",
             description = "Back",
             onClick = onBack,
@@ -418,46 +434,18 @@ private fun ChatHeader(onBack: () -> Unit, onNewChat: () -> Unit, onOpenBrowser:
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RoundIconButton(
+            CircleIconButton(
                 glyph = "◎",
                 description = "Open browser",
                 onClick = onOpenBrowser,
             )
             Spacer(Modifier.width(8.dp))
-            RoundIconButton(
+            CircleIconButton(
                 glyph = "+",
                 description = "New chat",
                 onClick = onNewChat,
             )
         }
-    }
-}
-
-@Composable
-private fun RoundIconButton(
-    glyph: String,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val ring = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .onFocusChanged { focused = it.isFocused }
-            .border(1.dp, ring, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = glyph,
-            modifier = Modifier.clearAndSetSemantics {},
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -1052,6 +1040,7 @@ private fun ModelPicker(modelId: String, onModel: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
     val label = ModelCatalog.prettify(modelId)
+    val models by ModelCatalog.availableFlow.collectAsState()
 
     Box {
         Row(
@@ -1094,7 +1083,7 @@ private fun ModelPicker(modelId: String, onModel: (String) -> Unit) {
             onDismissRequest = { open = false },
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            ModelCatalog.available.forEach { model ->
+            models.forEach { model ->
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1177,16 +1166,16 @@ private suspend fun LazyListState.scrollToNewestEnd() {
 }
 
 @Composable
-private fun rememberElapsedSeconds(running: Boolean): Long {
+private fun rememberElapsedSeconds(running: Boolean, startedAt: Long): Long {
     var elapsed by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(running) {
-        if (running) {
-            val start = SystemClock.elapsedRealtime()
-            elapsed = 0
+    LaunchedEffect(running, startedAt) {
+        if (running && startedAt > 0L) {
             while (true) {
-                elapsed = (SystemClock.elapsedRealtime() - start) / 1000
+                elapsed = ((SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)) / 1_000
                 delay(1_000)
             }
+        } else {
+            elapsed = 0L
         }
     }
     return elapsed
@@ -1195,5 +1184,3 @@ private fun rememberElapsedSeconds(running: Boolean): Long {
 private fun formatElapsed(seconds: Long): String =
     String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
 
-private fun hostOf(url: String): String =
-    runCatching { java.net.URI(url).host }.getOrNull() ?: url

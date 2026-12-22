@@ -118,18 +118,18 @@ class ChatStoreTest {
     }
 
     @Test
-    fun `deleteMessage removes the first matching row by ascending id`() {
+    fun `deleteMessageAt removes exactly the indexed duplicate row`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
-        store.saveMessage(chat, "user", "duplicate prompt")
-        store.saveMessage(chat, "user", "duplicate prompt")
+        store.saveMessage(chat, "user", "duplicate prompt", "/tmp/first.jpg", "image/jpeg")
+        store.saveMessage(chat, "user", "duplicate prompt", "/tmp/second.jpg", "image/jpeg")
         store.saveMessage(chat, "assistant", "duplicate prompt")
 
-        store.deleteMessage(chat, "user", "duplicate prompt")
+        store.deleteMessageAt(chat, 1)
 
         assertEquals(
             listOf(
-                StoredMessage("user", "duplicate prompt"),
+                StoredMessage("user", "duplicate prompt", "/tmp/first.jpg", "image/jpeg"),
                 StoredMessage("assistant", "duplicate prompt"),
             ),
             store.messages(chat),
@@ -137,7 +137,7 @@ class ChatStoreTest {
     }
 
     @Test
-    fun `deleteFrom removes the matching row and everything after it in the chat`() {
+    fun `deleteFromAt removes the indexed row and everything after it in the chat`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
         val other = store.newChat()
@@ -147,7 +147,7 @@ class ChatStoreTest {
         store.saveMessage(chat, "assistant", "second answer")
         store.saveMessage(other, "user", "other chat question")
 
-        store.deleteFrom(chat, "user", "second question")
+        store.deleteFromAt(chat, 2)
 
         assertEquals(
             listOf(
@@ -160,13 +160,13 @@ class ChatStoreTest {
     }
 
     @Test
-    fun `deleteFrom with no match changes nothing`() {
+    fun `deleteFromAt with an out-of-range index changes nothing`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
         store.saveMessage(chat, "user", "question")
         store.saveMessage(chat, "assistant", "answer")
 
-        store.deleteFrom(chat, "user", "not there")
+        store.deleteFromAt(chat, 2)
 
         assertEquals(
             listOf(StoredMessage("user", "question"), StoredMessage("assistant", "answer")),

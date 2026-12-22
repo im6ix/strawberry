@@ -41,6 +41,12 @@ fun formatCount(value: Long): String = when {
     else -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
 }
 
+/** Compact host label for a URL; blank values render as about:blank. */
+fun hostOf(url: String): String {
+    if (url.isBlank()) return "about:blank"
+    return runCatching { java.net.URI(url).host }.getOrNull() ?: url
+}
+
 /** Strips the most common markdown markers for list previews. */
 fun plainText(input: String): String {
     var s = input

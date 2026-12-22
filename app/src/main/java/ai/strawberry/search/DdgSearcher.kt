@@ -1,16 +1,14 @@
 package ai.strawberry.search
 
+import ai.strawberry.net.DEFAULT_CALL_TIMEOUT_MS
+import ai.strawberry.net.awaitCall
+import ai.strawberry.net.mobileUserAgent
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 
 data class SearchHit(val title: String, val url: String, val snippet: String)
@@ -24,39 +22,34 @@ data class SearchResult(val hits: List<SearchHit>, val note: String? = null)
 class DdgSearcher(
     private val client: OkHttpClient,
     private val endpoint: String = "https://lite.duckduckgo.com/lite/?q=",
+    private val callTimeoutMs: Long = DEFAULT_CALL_TIMEOUT_MS,
 ) {
 
     suspend fun search(query: String): SearchResult {
         val url = endpoint + URLEncoder.encode(query, Charsets.UTF_8.name())
         // Bad URLs fail at Request.Builder; return them as data so no caller sees an exception.
         val request = try {
-            Request.Builder().url(url).header("User-Agent", MOBILE_UA).build()
+            Request.Builder().url(url).mobileUserAgent().build()
         } catch (e: IllegalArgumentException) {
             return SearchResult(emptyList(), "search failed: bad url: ${e.message}")
         }
 
-        return suspendCoroutine { continuation ->
-            client.newCall(request).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resume(SearchResult(emptyList(), "search failed: ${e.message ?: "network error"}"))
+        return client.awaitCall(
+            request = request,
+            callTimeoutMs = callTimeoutMs,
+            onFailure = { e ->
+                SearchResult(emptyList(), "search failed: ${e.message ?: "network error"}")
+            },
+        ) { response ->
+            if (!response.isSuccessful) {
+                SearchResult(emptyList(), "search failed: HTTP ${response.code}")
+            } else {
+                try {
+                    parse(response.body?.string().orEmpty())
+                } catch (e: IOException) {
+                    SearchResult(emptyList(), "search failed: ${e.message ?: "read error"}")
                 }
-
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        if (!it.isSuccessful) {
-                            continuation.resume(SearchResult(emptyList(), "search failed: HTTP ${it.code}"))
-                            return
-                        }
-                        val html = try {
-                            it.body?.string().orEmpty()
-                        } catch (e: IOException) {
-                            continuation.resume(SearchResult(emptyList(), "search failed: ${e.message ?: "read error"}"))
-                            return
-                        }
-                        continuation.resume(parse(html))
-                    }
-                }
-            })
+            }
         }
     }
 
@@ -108,8 +101,5 @@ class DdgSearcher(
 
     private companion object {
         const val MAX_HITS = 10
-        const val MOBILE_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 }

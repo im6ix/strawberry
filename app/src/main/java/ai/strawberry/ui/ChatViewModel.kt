@@ -8,6 +8,7 @@ import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
+import android.os.SystemClock
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -63,8 +64,10 @@ data class ChatUiState(
     val isRunning: Boolean = false,
     val answer: String = "",
     val transcript: List<StoredMessage> = emptyList(),
-    val modelId: String = ModelCatalog.DEFAULT_MODEL,
+    val modelId: String = ModelCatalog.defaultId,
     val chatId: Long? = null,
+    /** Monotonic start time of the active run; 0 when idle. Keeps the feed timer across navigation. */
+    val runStartedAt: Long = 0L,
     /** Set while the agent drives the shared browser; MainActivity auto-opens the tab over the app. */
     val interactUrl: String? = null,
 )
@@ -78,7 +81,7 @@ class ChatViewModel(
     private val newRunner: (AssistGateway) -> AgentRunner,
     private val assist: AssistSession,
     private val scope: CoroutineScope = MainScope(),
-    private val defaultModel: () -> String = { ModelCatalog.DEFAULT_MODEL },
+    private val defaultModel: () -> String = { ModelCatalog.defaultId },
 ) {
 
     private val _state = MutableStateFlow(ChatUiState(modelId = defaultModel()))
@@ -96,6 +99,13 @@ class ChatViewModel(
         scope.launch {
             assist.pending.collect { request -> _state.update { it.copy(assistRequest = request) } }
         }
+        scope.launch {
+            ModelCatalog.availableFlow.collect {
+                if (_state.value.modelId.isBlank() && defaultModel().isNotBlank()) {
+                    _state.update { it.copy(modelId = defaultModel()) }
+                }
+            }
+        }
     }
 
     fun open(chatId: Long) {
@@ -111,6 +121,7 @@ class ChatViewModel(
                 transcript = store.messages(chatId),
                 answer = "",
                 feed = emptyList(),
+                interactUrl = null,
             )
         }
     }
@@ -124,6 +135,7 @@ class ChatViewModel(
                 transcript = emptyList(),
                 answer = "",
                 feed = emptyList(),
+                interactUrl = null,
                 modelId = defaultModel(),
             )
         }
@@ -131,6 +143,15 @@ class ChatViewModel(
 
     fun setModel(id: String) {
         _state.update { it.copy(modelId = id) }
+    }
+
+    /** Clears the live session too, so a cleared history cannot be repopulated or shown stale. */
+    fun clearHistory() {
+        stop()
+        runGeneration++
+        chatId = null
+        store.clearAll()
+        _state.update { ChatUiState(modelId = it.modelId) }
     }
 
     fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()) {
@@ -163,6 +184,7 @@ class ChatViewModel(
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
+                runStartedAt = SystemClock.elapsedRealtime(),
                 transcript = it.transcript + saved,
             )
         }
@@ -184,11 +206,12 @@ class ChatViewModel(
                         if (chatId == chat) {
                             it.copy(
                                 isRunning = false,
+                                runStartedAt = 0L,
                                 answer = answer,
                                 transcript = it.transcript + StoredMessage("assistant", answer),
                             )
                         } else {
-                            it.copy(isRunning = false)
+                            it.copy(isRunning = false, runStartedAt = 0L)
                         }
                     }
                 }
@@ -200,6 +223,7 @@ class ChatViewModel(
                     _state.update {
                         it.copy(
                             isRunning = false,
+                            runStartedAt = 0L,
                             feed = if (chatId == chat) {
                                 it.feed + FeedItem.Failed(e.message ?: "run failed")
                             } else {
@@ -213,6 +237,7 @@ class ChatViewModel(
                     _state.update {
                         it.copy(
                             isRunning = false,
+                            runStartedAt = 0L,
                             feed = if (chatId == chat) it.feed + FeedItem.Aborted else it.feed,
                         )
                     }
@@ -231,24 +256,27 @@ class ChatViewModel(
         assist.cancel()
         _state.update {
             if (it.isRunning) {
-                it.copy(isRunning = false, feed = it.feed + FeedItem.Aborted, assistRequest = null)
+                it.copy(
+                    isRunning = false,
+                    runStartedAt = 0L,
+                    feed = it.feed + FeedItem.Aborted,
+                    assistRequest = null,
+                    interactUrl = null,
+                )
             } else {
-                it.copy(assistRequest = null)
+                it.copy(assistRequest = null, interactUrl = null)
             }
         }
     }
 
-    /** Removes exactly one stored row, its copied image, and the same row from the visible transcript. */
-    fun deleteMessage(chatId: Long, role: String, content: String) {
-        val attachment = store.messages(chatId)
-            .firstOrNull { row -> row.role == role && row.content == content }
-            ?.attachmentPath
-        store.deleteMessage(chatId, role, content)
+    /** Removes exactly the row at [index], its copied image, and the same row from the visible transcript. */
+    fun deleteMessage(chatId: Long, index: Int) {
+        val attachment = store.messages(chatId).getOrNull(index)?.attachmentPath
+        store.deleteMessageAt(chatId, index)
         attachment?.let(ImageStore::delete)
         if (this.chatId != chatId) return
         _state.update {
-            val index = it.transcript.indexOfFirst { row -> row.role == role && row.content == content }
-            if (index < 0) {
+            if (index !in it.transcript.indices) {
                 it
             } else {
                 it.copy(transcript = it.transcript.filterIndexed { i, _ -> i != index })
@@ -257,26 +285,46 @@ class ChatViewModel(
     }
 
     /**
-     * Edit hand-off: stop any in-flight run, purge the thread from the edited message onward
-     * (the rest is stale once a prompt changes), remove the purged rows' copied images, and
-     * leave refilling the composer to the caller.
+     * Edit hand-off: stop any in-flight run, purge the thread from [index] onward (the rest is
+     * stale once a prompt changes), remove the purged rows' copied images, and leave refilling
+     * the composer to the caller.
      */
-    fun editMessage(role: String, content: String) {
+    fun editMessage(index: Int) {
         if (_state.value.isRunning) stop()
         val chat = chatId ?: return
         val rows = store.messages(chat)
-        val index = rows.indexOfFirst { it.role == role && it.content == content }
-        if (index < 0) return
+        if (index !in rows.indices) return
         rows.drop(index).forEach { row -> row.attachmentPath?.let(ImageStore::delete) }
-        store.deleteFrom(chat, role, content)
+        store.deleteFromAt(chat, index)
         _state.update { it.copy(transcript = rows.take(index)) }
+    }
+
+    /**
+     * Returns from the manual browser to the conversation with an explicit re-check turn, using
+     * the cookies/local storage the user just created in the browser. Any active run is stopped
+     * first because this is a direct request to look again now.
+     */
+    fun recheck(url: String) {
+        if (job?.isActive == true) stop()
+        val target = url.trim()
+        val prompt = if (target.isEmpty()) {
+            "I've finished in the browser. Please check the page again now."
+        } else {
+            "I've finished in the browser. Please check $target again now."
+        }
+        send(prompt)
     }
 
     fun onAssistTapped() = assist.onAssistTapped()
 
     private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
         is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
-        is LoopEvent.ToolStarted -> copy(feed = feed + FeedItem.ToolStarted(event.name, event.args))
+        // Any text streamed before a tool call is preamble, not the final answer; clear it
+        // so the live document starts clean when the model's next response streams in.
+        is LoopEvent.ToolStarted -> copy(
+            answer = "",
+            feed = feed + FeedItem.ToolStarted(event.name, event.args),
+        )
         is LoopEvent.ToolFinished -> {
             val hits = if (toolName == "web_search" && event.result.ok) {
                 event.result.json.optJSONArray("results")?.length()

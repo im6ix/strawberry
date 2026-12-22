@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -31,6 +32,7 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
 
     private val appContext = context.applicationContext
     private val detector = ChallengeDetector()
+    private val adBlocker by lazy { AdBlocker.fromContext(appContext) }
     private val mutex = Mutex()
 
     private var current: WebView? = null
@@ -50,8 +52,18 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
             }
         }
 
-    /** The shared WebView, for the assist dialog to display. Call on the main thread. */
+    /** The shared WebView, for loads and page controls. Call on the main thread. */
     fun webView(): WebView = obtainWebView()
+
+    /**
+     * The shared WebView ready to be attached by Compose's AndroidView: visible, and detached
+     * from any previous host so the one view can move screens in the same frame without hitting
+     * "specified child already has a parent".
+     */
+    fun hostWebView(): WebView = obtainWebView().also { view ->
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.visibility = View.VISIBLE
+    }
 
     /**
      * InteractTool support: make sure [url] is loaded in the shared WebView, apply the action,
@@ -73,15 +85,16 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
 
     private suspend fun interactLocked(url: String, action: String, selector: String?): WebViewResult {
         val view = obtainWebView()
+        // The browser tab is opening for the human before this call, so never hide it while loading.
+        view.visibility = View.VISIBLE
         if (view.url != url) {
             // A challenge here reports Blocked at once (the tab is already opening for the human).
-            when (val loaded = loadLocked(url, visible = false)) {
+            when (val loaded = loadLocked(url, visible = false, keepVisible = true)) {
                 is WebViewResult.Extracted -> Unit
                 is WebViewResult.Blocked -> return loaded
                 is WebViewResult.Error -> return loaded
             }
         }
-        view.visibility = View.VISIBLE
 
         when (action) {
             "scroll_down" -> evaluateString(
@@ -127,16 +140,25 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
         }
     }
 
-    private suspend fun loadLocked(url: String, visible: Boolean): WebViewResult {
+    private suspend fun loadLocked(
+        url: String,
+        visible: Boolean,
+        keepVisible: Boolean = false,
+    ): WebViewResult {
         val view = obtainWebView()
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (!keepVisible) view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
         mainFrameStatus = 200
         payload = null
 
-        val deadline = SystemClock.uptimeMillis() + LOAD_TIMEOUT_MS
+        // A visible assist load waits for the human to finish the check; it only ends on a clean
+        // page, cancellation, or a fatal extraction failure. Hidden agent fetches keep the 20s cap.
+        val deadline = if (visible) Long.MAX_VALUE else SystemClock.uptimeMillis() + LOAD_TIMEOUT_MS
         val finished = loadUrl(view, url)
 
-        if (withTimeoutOrNull(LOAD_TIMEOUT_MS) { finished.await() } == null) {
+        // Hidden fetches keep the 20s per-visit cap; a visible assist page waits for the human.
+        if (visible) {
+            finished.await()
+        } else if (withTimeoutOrNull(LOAD_TIMEOUT_MS) { finished.await() } == null) {
             return WebViewResult.Error("load timeout")
         }
         delay(SETTLE_MS)
@@ -167,20 +189,37 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
                 ChallengeVerdict.EmptyShell -> Unit
             }
 
-            val remaining = deadline - SystemClock.uptimeMillis()
-            if (remaining <= 0) {
-                return lastChallenge?.let { WebViewResult.Blocked(it) }
-                    ?: WebViewResult.Error("load timeout")
+            if (visible) {
+                delay(POLL_MS)
+            } else {
+                val remaining = deadline - SystemClock.uptimeMillis()
+                if (remaining <= 0) {
+                    return lastChallenge?.let { WebViewResult.Blocked(it) }
+                        ?: WebViewResult.Error("load timeout")
+                }
+                delay(minOf(POLL_MS, remaining))
             }
-            delay(minOf(POLL_MS, remaining))
         }
     }
 
     private fun loadUrl(view: WebView, url: String): CompletableDeferred<Unit> {
         val finished = CompletableDeferred<Unit>()
-        view.webViewClient = object : WebViewClient() {
+        view.webViewClient = pageClient { finished.complete(Unit) }
+        view.loadUrl(url)
+        return finished
+    }
+
+    private fun pageClient(onFinished: (() -> Unit)? = null): WebViewClient =
+        object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? =
+                if (adBlocker.isBlocked(request.url.toString())) adBlocker.blockedResponse() else null
+
             override fun onPageFinished(view: WebView, url: String) {
-                finished.complete(Unit)
+                adBlocker.injectCosmeticStyle(view)
+                onFinished?.invoke()
             }
 
             override fun onReceivedHttpError(
@@ -191,9 +230,6 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
                 if (request.isForMainFrame) mainFrameStatus = errorResponse.statusCode
             }
         }
-        view.loadUrl(url)
-        return finished
-    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun obtainWebView(): WebView {
@@ -202,6 +238,7 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
             web.addJavascriptInterface(Bridge(), ExtractionJs.BRIDGE_NAME)
+            web.webViewClient = pageClient()
         }
         current = view
         return view

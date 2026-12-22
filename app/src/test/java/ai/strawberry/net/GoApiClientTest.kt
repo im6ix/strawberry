@@ -49,16 +49,61 @@ class GoApiClientTest {
         ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "what is strawberry?")), JSONArray())
 
     @Test
-    fun `listModels reads the models endpoint and authenticates`() = runBlocking {
-        server.enqueue(MockResponse().setBody("""{"data":[{"id":"one"},{"id":"two"}]}"""))
+    fun `listModels reads metadata from the models endpoint and authenticates`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"data":[
+                    {"id":"one","name":"One Chat","type":"chat","capabilities":{"tools":{"supported":true}},"modalities":{"input":["text","image/png"]},"limit":{"context":200000}},
+                    {"id":"two","name":"Two Chat","type":"chat","capabilities":{"tools":{"supported":true}},"modalities":{"input":["text"]},"limit":{"context":64000}},
+                    {"id":"embed","type":"embedding","capabilities":{"tools":{"supported":false}}}
+                ]}""",
+            ),
+        )
 
-        val ids = client().listModels()
+        val models = client().listModels()
 
-        assertEquals(listOf("one", "two"), ids)
+        assertEquals(listOf("one", "two"), models.map { it.id })
+        assertEquals("One Chat", models[0].display)
+        assertEquals(200_000, models[0].context)
+        assertTrue(models[0].vision)
+        assertEquals("Two Chat", models[1].display)
+        assertEquals(64_000, models[1].context)
+        assertTrue(!models[1].vision)
         val sent = server.takeRequest()
         assertEquals("/v1/models", sent.path)
         assertEquals("Bearer sk-go-test", sent.getHeader("Authorization"))
         assertEquals("sess-default", sent.getHeader("x-opencode-session"))
+    }
+
+    @Test
+    fun `parse reads metadata and keeps only tool-capable chat models`() {
+        val data = JSONArray()
+            .put(
+                JSONObject()
+                    .put("id", "one")
+                    .put("name", "One Model")
+                    .put("type", "chat")
+                    .put("capabilities", JSONObject().put("tools", JSONObject().put("supported", true)))
+                    .put("modalities", JSONObject().put("input", JSONArray().put("text").put("image/png")))
+                    .put("limit", JSONObject().put("context", 250_000)),
+            )
+            .put(
+                JSONObject()
+                    .put("id", "embed")
+                    .put("type", "embedding")
+                    .put("capabilities", JSONObject().put("tools", JSONObject().put("supported", false))),
+            )
+            .put(JSONObject().put("id", "plain"))
+
+        val models = ModelCatalog.parse(data)
+
+        assertEquals(listOf("one", "plain"), models.map { it.id })
+        assertEquals("One Model", models[0].display)
+        assertEquals(250_000, models[0].context)
+        assertTrue(models[0].vision)
+        assertEquals("Plain", models[1].display)
+        assertEquals(128_000, models[1].context)
+        assertTrue(!models[1].vision)
     }
 
     private fun fixture(name: String): String =

@@ -1,5 +1,7 @@
 package ai.strawberry.ui
 
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
@@ -59,11 +61,18 @@ class SettingsScreenTest {
         store = ChatStore(app)
         store.clearAll()
         secure = SecurePrefs(prefs, keys)
+        ModelCatalog.update(
+            listOf(
+                ModelInfo("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", 1_000_000, true),
+                ModelInfo("kimi-k3", "Kimi K3", 1_048_576, true),
+            ),
+        )
     }
 
     @After
     fun tearDown() {
         scope.cancel()
+        ModelCatalog.clear()
     }
 
     private fun viewModel() = SettingsViewModel(prefs, secure, store, scope, app)
@@ -155,6 +164,17 @@ class SettingsScreenTest {
     }
 
     @Test
+    fun `default model menu updates when live discovery arrives`() {
+        content(viewModel())
+
+        compose.onNodeWithContentDescription("Default model: DeepSeek V4.1 Flash").performClick()
+        ModelCatalog.update(listOf(ModelInfo("brand-new-model", "Brand New Model", 100_000, false)))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Brand New Model").assertIsDisplayed()
+    }
+
+    @Test
     fun `display name editor writes the profile name`() {
         val vm = viewModel()
         content(vm)
@@ -169,7 +189,7 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun `back invokes back`() {
+    fun `settings screen back invokes back`() {
         var backs = 0
         content(viewModel(), onBack = { backs++ })
 
