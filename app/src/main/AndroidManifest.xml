@@ -6,6 +6,7 @@
 
     <!-- Chat history and copied images stay on-device: no cloud backup or device transfer. -->
     <application
+        android:name=".StrawberryApp"
         android:label="Strawberry"
         android:allowBackup="false"
         android:fullBackupContent="false"
