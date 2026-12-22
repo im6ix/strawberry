@@ -1,0 +1,138 @@
+package ai.strawberry.schedule
+
+import android.app.Application
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ScheduleStoreTest {
+
+    private lateinit var app: Application
+
+    @Before
+    fun setUp() {
+        app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry_schedules.db")
+    }
+
+    @Test
+    fun `create round trips baseline and persists across reopen`() {
+        val store = ScheduleStore(app)
+        val baseline = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz 1", checkedAt = 100)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "Europe/Berlin", ScheduleMode.MONITOR, "model-a", 200, baseline, now = 100,
+        )
+        assertEquals(s, ScheduleStore(app).get(s.id))
+        assertEquals(ObservationStatus.VERIFIED, ScheduleStore(app).get(s.id)!!.baseline!!.status)
+        assertEquals("q1", s.baseline!!.value)
+        assertEquals(1, s.revision)
+        assertTrue(s.enabled)
+        assertNull(s.completedAt)
+    }
+
+    @Test
+    fun `unavailable never overwrites verified baseline and observations are one per run`() {
+        val store = ScheduleStore(app)
+        val baseline = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz 1", checkedAt = 100)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "Europe/Berlin", ScheduleMode.MONITOR, "model-a", 200, baseline, now = 100,
+        )
+        val run1 = store.startRun(s.id, 1, 200, now = 200)
+        assertEquals(RunStatus.RUNNING, run1.status)
+        assertEquals(200, run1.startedAt)
+        assertNull(run1.finishedAt)
+        assertEquals(run1, store.activeRun(s.id))
+
+        val changed = Observation(ObservationStatus.VERIFIED, "https://u.example", "q2", "Quiz 2", checkedAt = 250)
+        assertTrue(store.recordObservation(run1.id, s.id, changed, now = 300))
+        assertEquals(changed, store.getRun(run1.id)!!.observation)
+        assertEquals(changed, store.get(s.id)!!.baseline)
+        assertFalse(store.recordObservation(run1.id, s.id, changed, now = 301))
+        assertEquals(changed, store.get(s.id)!!.baseline)
+
+        store.finishRun(run1.id, RunStatus.SUCCEEDED, now = 350)
+        assertNull(store.activeRun(s.id))
+        val run2 = store.startRun(s.id, 1, 500, now = 400)
+        val unavailable = Observation(ObservationStatus.UNAVAILABLE, "https://u.example", null, "Portal down", checkedAt = 450)
+        assertTrue(store.recordObservation(run2.id, s.id, unavailable, now = 460))
+        assertEquals(unavailable, store.getRun(run2.id)!!.observation)
+        assertEquals(changed, store.get(s.id)!!.baseline)
+        assertEquals(ObservationStatus.VERIFIED, store.get(s.id)!!.baseline!!.status)
+    }
+
+    @Test
+    fun `advanceSchedule is revision guarded and skip runs are recorded`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "Europe/Berlin", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+
+        assertNull(store.advanceSchedule(s.id, 2, 500, enabled = true, completedAt = null, now = 300))
+        assertEquals(200L, store.get(s.id)!!.nextRunAt)
+
+        val advanced = store.advanceSchedule(s.id, 1, 500, enabled = true, completedAt = null, now = 300)
+        assertEquals(500L, advanced!!.nextRunAt)
+        assertEquals(300L, advanced.updatedAt)
+
+        val skipped = store.recordSkippedRun(s.id, 1, 500, now = 400)
+        assertEquals(RunStatus.SKIPPED, skipped.status)
+        assertEquals(400L, skipped.finishedAt)
+        assertNull(store.activeRun(s.id))
+
+        val run = store.startRun(s.id, 1, 500, now = 400)
+        val done = store.finishRun(run.id, RunStatus.SUCCEEDED, now = 500)
+        assertEquals(RunStatus.SUCCEEDED, done.status)
+        assertEquals(500L, done.finishedAt)
+        assertNull(store.activeRun(s.id))
+
+        val completed = store.advanceSchedule(s.id, 1, null, enabled = false, completedAt = 500, now = 500)
+        assertFalse(completed!!.enabled)
+        assertEquals(500L, completed.completedAt)
+        assertNull(completed.nextRunAt)
+    }
+
+    @Test
+    fun `clearAll removes schedules and runs`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.ONCE, null, 200,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        store.startRun(s.id, 1, 200, now = 200)
+        store.clearAll()
+        assertNull(store.get(s.id))
+        assertTrue(store.runs(s.id).isEmpty())
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `finishRun links message id and preserves observation`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        val run = store.startRun(s.id, 1, 200, now = 200)
+        val obs = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz", checkedAt = 210)
+        assertTrue(store.recordObservation(run.id, s.id, obs, now = 220))
+        val finished = store.finishRun(run.id, RunStatus.SUCCEEDED, error = null, messageId = 42L, now = 300)
+        assertEquals(42L, finished.messageId)
+        assertEquals(obs, finished.observation)
+        assertEquals(finished, store.getRun(run.id))
+        assertEquals(finished, store.latestRun(s.id))
+        assertNotNull(store.runs(s.id).singleOrNull())
+    }
+}
