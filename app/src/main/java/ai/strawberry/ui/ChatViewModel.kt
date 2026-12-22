@@ -126,6 +126,12 @@ class ChatViewModel(
         }
     }
 
+    /** Refreshes the visible transcript from SQLite when a background run updated this chat. */
+    fun refreshFromStore(chatId: Long) {
+        if (this.chatId != chatId) return
+        _state.update { it.copy(transcript = store.messages(chatId)) }
+    }
+
     /** Starts a fresh chat from the stored default model without touching a run already in flight. */
     fun newChat() {
         chatId = null

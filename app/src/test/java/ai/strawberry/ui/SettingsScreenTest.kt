@@ -138,6 +138,7 @@ class SettingsScreenTest {
         compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
         compose.onNodeWithText("Clear chat history").performClick()
         compose.onNodeWithText("Clear chat history?").assertIsDisplayed()
+        compose.onNodeWithText("scheduled check", substring = true).assertIsDisplayed()
         assertEquals("nothing cleared before confirmation", 2, store.summaries().size)
 
         compose.onNodeWithText("Cancel").performClick()

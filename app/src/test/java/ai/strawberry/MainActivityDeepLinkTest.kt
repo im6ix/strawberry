@@ -1,0 +1,68 @@
+package ai.strawberry
+
+import ai.strawberry.notify.ScheduleNotifier
+import android.content.Intent
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MainActivityDeepLinkTest {
+
+    private lateinit var app: StrawberryApp
+
+    @Before
+    fun setUp() {
+        app = RuntimeEnvironment.getApplication() as StrawberryApp
+        app.container.chatStore.clearAll()
+        app.container.scheduleStore.clearAll()
+    }
+
+    private fun seedChat(): Long {
+        val store = app.container.chatStore
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "Uni updates")
+        store.saveMessage(chat, "assistant", "Quiz moved to Friday.")
+        return chat
+    }
+
+    @Test
+    fun `cold start intent opens the bound chat`() {
+        val chatId = seedChat()
+        val intent = Intent(app, MainActivity::class.java)
+            .putExtra(ScheduleNotifier.EXTRA_CHAT_ID, chatId)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        try {
+            val activity = controller.get()
+            assertEquals(chatId, activity.chatViewModel().state.value.chatId)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun `new intent opens the bound chat in an existing activity`() {
+        val chatId = seedChat()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val intent = Intent(app, MainActivity::class.java)
+                .putExtra(ScheduleNotifier.EXTRA_CHAT_ID, chatId)
+            controller.newIntent(intent)
+            assertEquals(chatId, activity.chatViewModel().state.value.chatId)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun MainActivity.chatViewModel(): ai.strawberry.ui.ChatViewModel {
+        val field = MainActivity::class.java.getDeclaredField("chatViewModel").apply { isAccessible = true }
+        return field.get(this) as ai.strawberry.ui.ChatViewModel
+    }
+}

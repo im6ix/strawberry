@@ -29,11 +29,11 @@ class ScheduleRulesTest {
                 ScheduleKind.RECURRING, null, null, "UTC", 1000L,
             )
         }
-        assertThrows(IllegalArgumentException::class.java) {
+        assertNull(
             ScheduleRules.requireNextRun(
                 ScheduleKind.RECURRING, "0 0 30 2 *", null, "UTC", 1000L,
-            )
-        }
+            ),
+        )
     }
 
     @Test

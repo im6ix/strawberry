@@ -2,6 +2,8 @@ package ai.strawberry
 
 import ai.strawberry.agent.AgentLoop
 import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.RunInfo
+import ai.strawberry.agent.SystemPrompt
 import ai.strawberry.agent.ToolRegistry
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.browse.AndroidWebViewEngine
@@ -11,10 +13,9 @@ import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.ModelCatalog
+import ai.strawberry.notify.ScheduleNotifier
+import ai.strawberry.schedule.GO_API_ENDPOINT
 import ai.strawberry.search.DdgSearcher
-import ai.strawberry.settings.KeystoreKeyProvider
-import ai.strawberry.settings.SecurePrefs
-import ai.strawberry.store.ChatStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.VisitTool
@@ -30,12 +31,17 @@ import ai.strawberry.ui.HomeScreen
 import ai.strawberry.ui.SettingsScreen
 import ai.strawberry.ui.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -68,10 +75,17 @@ class MainActivity : ComponentActivity() {
     /** False when the agent opened the tab; the engine is already driving that page. */
     private var browserLoad by mutableStateOf(true)
 
+    private lateinit var container: AppContainer
+    private lateinit var engine: AndroidWebViewEngine
+
     /** Activity scope: the run and its feed survive navigation between screens. */
     private lateinit var chatViewModel: ChatViewModel
     private lateinit var chatsViewModel: ChatsViewModel
     private lateinit var settingsViewModel: SettingsViewModel
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Chat saving works even when notifications are denied. */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,10 +94,11 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
-        val store = ChatStore(applicationContext)
-        val prefs = getSharedPreferences(AppPrefs.FILE, MODE_PRIVATE)
-        val secure = SecurePrefs(prefs, KeystoreKeyProvider())
-        val engine = AndroidWebViewEngine(this)
+        container = (applicationContext as StrawberryApp).container
+        val prefs = container.prefs
+        val secure = container.secure
+        val store = container.chatStore
+        val engine = AndroidWebViewEngine(this).also { this.engine = it }
         val coordinator = AssistCoordinator(engine)
         val http = OkHttpClient()
         // Fast page fetches share the WebView cookie jar so a browser login authenticates the
@@ -99,10 +114,25 @@ class MainActivity : ComponentActivity() {
                 val cache = PageCache()
                 val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
                 val registry = ToolRegistry(
-                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)),
+                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)) +
+                        container.foregroundScheduleTools(
+                            onScheduleCreated = { requestNotificationPermissionIfNeeded() },
+                        ),
                 )
-                val client = GoApiClient(GO_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
-                val loop = AgentLoop(client, registry, cache = cache)
+                val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
+                val loop = AgentLoop(
+                    client = client,
+                    registry = registry,
+                    cache = cache,
+                    systemPrompt = SystemPrompt.text(container.clock.instant().atZone(container.zone)),
+                    runInfo = { model ->
+                        RunInfo(
+                            chatId = chatViewModel.state.value.chatId,
+                            modelId = model,
+                            clock = container.clock,
+                        )
+                    },
+                )
                 AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
             },
             assist = AssistSessionImpl(engine, coordinator),
@@ -116,7 +146,7 @@ class MainActivity : ComponentActivity() {
             val key = secure.apiKey().orEmpty()
             if (key.isNotBlank()) {
                 lifecycleScope.launch {
-                    runCatching { GoApiClient(GO_ENDPOINT, key, AppPrefs.sessionId(prefs)).listModels() }
+                    runCatching { GoApiClient(GO_API_ENDPOINT, key, AppPrefs.sessionId(prefs)).listModels() }
                         .onSuccess { ModelCatalog.update(it) }
                 }
             }
@@ -131,8 +161,18 @@ class MainActivity : ComponentActivity() {
             scope = lifecycleScope,
             context = applicationContext,
             onApiKeySaved = refreshModels,
-            onHistoryCleared = { chatViewModel.clearHistory() },
+            onHistoryCleared = {
+                chatViewModel.clearHistory()
+                container.clearSchedules()
+            },
         )
+        lifecycleScope.launch {
+            container.chatEvents.changed.collect { chatId ->
+                chatsViewModel.refresh()
+                chatViewModel.refreshFromStore(chatId)
+            }
+        }
+        openChatFromIntent(intent)
 
         setContent {
             StrawberryTheme {
@@ -143,6 +183,11 @@ class MainActivity : ComponentActivity() {
                     val chatState by chatViewModel.state.collectAsState()
                     val assistRequest = chatState.assistRequest
 
+                    LaunchedEffect(screen, chatState.chatId) {
+                        container.presence.setActiveChat(
+                            if (screen == Screen.Chat) chatState.chatId else null,
+                        )
+                    }
                     // The agent waiting on a human check opens the assist screen by itself and
                     // replaces any manual/agent browser overlay sharing the same WebView.
                     LaunchedEffect(assistRequest) {
@@ -236,12 +281,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::container.isInitialized) container.presence.setForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::container.isInitialized) container.presence.setForeground(false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openChatFromIntent(intent)
+    }
+
+    private fun openChatFromIntent(intent: Intent?) {
+        if (intent == null) return
+        val chatId = intent.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L)
+        if (chatId <= 0L) return
+        intent.removeExtra(ScheduleNotifier.EXTRA_CHAT_ID)
+        chatViewModel.open(chatId)
+        screen = Screen.Chat
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (AppPrefs.notificationPermissionAsked(container.prefs)) return
+        AppPrefs.setNotificationPermissionAsked(container.prefs)
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     /** The browser tab opens on the newest page the agent touched, or blank for a fresh tab. */
     private fun lastVisitedUrl(feed: List<FeedItem>): String? =
         feed.filterIsInstance<FeedItem.Visiting>().lastOrNull()?.url
             ?: feed.filterIsInstance<FeedItem.Interacting>().lastOrNull()?.url
-
-    private companion object {
-        const val GO_ENDPOINT = "https://opencode.ai/zen/go/v1/chat/completions"
-    }
 }

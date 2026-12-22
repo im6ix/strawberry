@@ -61,9 +61,7 @@ object ScheduleRules {
                 } catch (e: IllegalArgumentException) {
                     throw IllegalArgumentException("invalid cron: ${e.message}", e)
                 }
-                val next = parsed.nextAfter(Instant.ofEpochMilli(now), zone)
-                require(next != null) { "cron has no upcoming run" }
-                next.toEpochMilli()
+                parsed.nextAfter(Instant.ofEpochMilli(now), zone)?.toEpochMilli()
             }
         }
     }

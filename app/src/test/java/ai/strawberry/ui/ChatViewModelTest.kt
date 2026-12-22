@@ -778,6 +778,26 @@ class ChatViewModelTest {
         )
     }
 
+    @Test
+    fun `refreshFromStore refreshes the open matching chat only`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        val other = store.newChat()
+        val vm = viewModel(store = store) { _ -> AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
+        assertTrue(vm.state.value.transcript.isEmpty())
+
+        store.saveMessage(chat, "assistant", "background update")
+        vm.refreshFromStore(other)
+        assertTrue(vm.state.value.transcript.isEmpty())
+
+        vm.refreshFromStore(chat)
+        assertEquals(
+            listOf(StoredMessage("assistant", "background update")),
+            vm.state.value.transcript,
+        )
+    }
+
     private fun ChatViewModel.await(predicate: (ChatUiState) -> Boolean): ChatUiState =
         runBlocking { withTimeout(5_000) { state.first(predicate) } }
 
