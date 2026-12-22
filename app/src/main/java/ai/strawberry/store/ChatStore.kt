@@ -24,7 +24,7 @@ data class ChatSummary(
 )
 
 /** Persists chat transcripts in raw SQLite: one row per message, ordered by insertion. */
-class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, 2) {
+open class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL)")
@@ -52,7 +52,7 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         return writableDatabase.insertOrThrow("chats", null, values)
     }
 
-    fun saveMessage(
+    open fun saveMessage(
         chatId: Long,
         role: String,
         content: String,
@@ -68,6 +68,15 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         return writableDatabase.insertOrThrow("messages", null, values)
     }
+
+    fun deleteMessage(id: Long) {
+        writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun chatExists(chatId: Long): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM chats WHERE id = ? LIMIT 1",
+        arrayOf(chatId.toString()),
+    ).use { it.moveToFirst() }
 
     private fun rowIdAt(chatId: Long, index: Int): Long? = readableDatabase.rawQuery(
         "SELECT id FROM messages WHERE chat_id = ? ORDER BY id ASC LIMIT 1 OFFSET ?",

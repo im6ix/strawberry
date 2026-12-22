@@ -10,14 +10,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import java.util.Collections
 
 /** Posts scheduled-run chat updates and deep-links taps back to the bound chat. */
-class ScheduleNotifier(
+open class ScheduleNotifier(
     private val context: Context,
     private val presence: AppPresence,
 ) {
 
-    fun notify(chatId: Long, title: String, body: String, id: Int) {
+    private val postedIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
+
+    open fun notify(chatId: Long, title: String, body: String, id: Int) {
         if (!presence.shouldNotify(chatId)) return
         if (Build.VERSION.SDK_INT >= 33) {
             val granted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -59,6 +62,15 @@ class ScheduleNotifier(
             .setAutoCancel(true)
             .build()
         manager.notify(id, notification)
+        postedIds += id
+    }
+
+    fun cancelAll() {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ids = synchronized(postedIds) {
+            postedIds.toList().also { postedIds.clear() }
+        }
+        ids.forEach { manager.cancel(it) }
     }
 
     companion object {

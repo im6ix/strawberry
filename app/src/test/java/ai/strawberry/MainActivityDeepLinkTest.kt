@@ -47,6 +47,21 @@ class MainActivityDeepLinkTest {
     }
 
     @Test
+    fun `stale notification for a deleted chat does not open an orphan chat`() {
+        val deletedChat = seedChat()
+        app.container.chatStore.clearAll()
+        val intent = Intent(app, MainActivity::class.java)
+            .putExtra(ScheduleNotifier.EXTRA_CHAT_ID, deletedChat)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        try {
+            val activity = controller.get()
+            assertEquals(null, activity.chatViewModel().state.value.chatId)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun `new intent opens the bound chat in an existing activity`() {
         val chatId = seedChat()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()

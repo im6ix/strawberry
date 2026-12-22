@@ -51,6 +51,10 @@ class AppContainer(
     val clock: Clock = clock
     val zone: ZoneId = zone
 
+    init {
+        scheduleStore.recoverInterruptedRuns(clock.millis())
+    }
+
     // Deferred so constructing the application graph in unit tests does not require
     // WorkManager to be initialized before a test scheduler override is supplied.
     val scheduler: ScheduleScheduler by lazy {
@@ -95,8 +99,9 @@ class AppContainer(
     )
 
     fun clearSchedules() {
-        scheduleStore.clearAll()
         scheduler.cancelAll()
+        scheduleStore.clearAll()
+        notifier.cancelAll()
     }
 
     val workerFactory: WorkerFactory = object : WorkerFactory() {

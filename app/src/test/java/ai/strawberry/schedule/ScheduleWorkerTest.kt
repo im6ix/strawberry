@@ -8,6 +8,7 @@ import ai.strawberry.net.ChatModel
 import ai.strawberry.settings.FakeKeyProvider
 import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.work.Data
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -18,6 +19,7 @@ import java.time.ZoneId
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -84,6 +86,31 @@ class ScheduleWorkerTest {
             .setWorkerFactory(container.workerFactory)
             .setInputData(data)
             .build()
+
+    @Test
+    fun `production app work manager configuration uses the custom worker factory`() {
+        val config = app.workManagerConfiguration
+        assertEquals(container.workerFactory, config.workerFactory)
+
+        val worker = TestListenableWorkerBuilder.from(app, ScheduleWorker::class.java)
+            .setWorkerFactory(config.workerFactory)
+            .build()
+
+        assertEquals(ScheduleWorker::class.java, worker.javaClass)
+    }
+
+    @Test
+    fun `merged manifest disables the default work manager startup initializer`() {
+        val packageInfo = app.packageManager.getPackageInfo(
+            app.packageName,
+            PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA,
+        )
+        val provider = packageInfo.providers?.firstOrNull {
+            it.name == "androidx.startup.InitializationProvider"
+        }
+        assertTrue(provider != null)
+        assertNull(provider!!.metaData?.get("androidx.work.WorkManagerInitializer"))
+    }
 
     @Test
     fun `valid worker input runs executor and saves reply and next wakeup`() {

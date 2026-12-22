@@ -129,6 +129,22 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `history clear cancels schedules before clearing chat rows`() {
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "still present during callback")
+        var hadChatDuringCallback = false
+        val vm = SettingsViewModel(
+            prefs, secure, store, scope, app,
+            onHistoryCleared = { hadChatDuringCallback = store.summaries().isNotEmpty() },
+        )
+
+        vm.clearHistory()
+
+        assertTrue(hadChatDuringCallback)
+        assertTrue(store.summaries().isEmpty())
+    }
+
+    @Test
     fun `clear history removes copied images`() {
         val dir = File(app.filesDir, "attachments").apply { mkdirs() }
         val image = File(dir, "img-${System.nanoTime()}.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }

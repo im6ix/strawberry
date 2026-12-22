@@ -49,7 +49,12 @@ class ScheduledRunMonitorTest {
 
     private val utc = ZoneId.of("UTC")
     private val fixedInstant = Instant.parse("2026-12-23T09:30:00Z")
-    private val clock: Clock = Clock.fixed(fixedInstant, utc)
+    private var currentInstant: Instant = fixedInstant
+    private val clock: Clock = object : Clock() {
+        override fun getZone(): ZoneId = utc
+        override fun withZone(zone: ZoneId): Clock = this
+        override fun instant(): Instant = currentInstant
+    }
     private val due = fixedInstant.toEpochMilli()
     private val expectedNext = Instant.parse("2026-12-24T09:00:00Z").toEpochMilli()
 
@@ -267,8 +272,10 @@ class ScheduledRunMonitorTest {
         assertEquals(1, shadowOf(manager).allNotifications.size)
 
         val second = store.get(schedule.id)!!
+        val secondRunAt = second.nextRunAt!!
+        currentInstant = Instant.ofEpochMilli(secondRunAt)
         val model2 = ScriptedModel(ScriptedModel.Step.Answer("NO_REPLY"))
-        run(ScheduleWorkerInput(second.id, second.revision, second.nextRunAt!!), model2)
+        run(ScheduleWorkerInput(second.id, second.revision, secondRunAt), model2)
 
         val all = chatStore.messages(chatId)
         assertEquals(2, all.size)

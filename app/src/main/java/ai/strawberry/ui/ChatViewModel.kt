@@ -109,6 +109,21 @@ class ChatViewModel(
     }
 
     fun open(chatId: Long) {
+        if (!store.chatExists(chatId)) {
+            if (this.chatId == chatId) {
+                this.chatId = null
+                _state.update {
+                    it.copy(
+                        chatId = null,
+                        transcript = emptyList(),
+                        answer = "",
+                        feed = emptyList(),
+                        interactUrl = null,
+                    )
+                }
+            }
+            return
+        }
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
             _state.update { it.copy(transcript = store.messages(chatId)) }
@@ -162,7 +177,7 @@ class ChatViewModel(
 
     fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()) {
         if (job?.isActive == true) return
-        val chat = chatId ?: store.newChat().also { chatId = it }
+        val chat = chatId?.takeIf { store.chatExists(it) } ?: store.newChat().also { chatId = it }
         val history = store.messages(chat)
             .filter { it.role == "user" || it.role == "assistant" }
             .map {

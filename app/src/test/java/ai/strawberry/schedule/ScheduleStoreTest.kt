@@ -138,6 +138,71 @@ class ScheduleStoreTest {
     }
 
     @Test
+    fun `recoverInterruptedRuns cancels stale rows from another store instance`() {
+        val current = ScheduleStore(app)
+        val s = current.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        val previousProcess = ScheduleStore(app)
+        val stale = previousProcess.startRun(s.id, s.revision, 200, now = 200)
+
+        assertEquals(1, current.recoverInterruptedRuns(now = 300))
+
+        val recovered = current.getRun(stale.id)!!
+        assertEquals(RunStatus.CANCELLED, recovered.status)
+        assertEquals(300L, recovered.finishedAt)
+        assertNull(current.activeRun(s.id))
+        assertEquals(0, current.recoverInterruptedRuns(now = 301))
+    }
+
+    @Test
+    fun `recoverInterruptedRuns keeps a run live in the same store instance`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        val live = store.startRun(s.id, s.revision, 200, now = 200)
+
+        assertEquals(0, store.recoverInterruptedRuns(now = 300))
+        assertEquals(RunStatus.RUNNING, store.getRun(live.id)!!.status)
+    }
+
+    @Test
+    fun `finishRunAndAdvance is revision guarded and updates run and schedule together`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        val run = store.startRun(s.id, s.revision, 200, now = 200)
+        store.update(s.copy(revision = 2, nextRunAt = 999, updatedAt = 250))
+
+        assertNull(
+            store.finishRunAndAdvance(
+                run.id, s.id, revision = 1, status = RunStatus.SUCCEEDED, messageId = 5L, now = 300,
+            ),
+        )
+        assertEquals(RunStatus.RUNNING, store.getRun(run.id)!!.status)
+        assertEquals(999L, store.get(s.id)!!.nextRunAt)
+
+        val s2 = store.create(
+            1, "Uni 2", "Check uni", ScheduleKind.RECURRING, "* * * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 200, null, now = 100,
+        )
+        val run2 = store.startRun(s2.id, s2.revision, 200, now = 200)
+        val completion = store.finishRunAndAdvance(
+            run2.id, s2.id, revision = 1, status = RunStatus.SUCCEEDED, messageId = 9L, now = 300_000L,
+        )!!
+        assertEquals(RunStatus.SUCCEEDED, completion.run.status)
+        assertEquals(9L, completion.run.messageId)
+        assertEquals(360_000L, completion.schedule.nextRunAt)
+        assertTrue(completion.shouldEnqueueNext)
+        assertEquals(360_000L, store.get(s2.id)!!.nextRunAt)
+    }
+
+    @Test
     fun `finishRun links message id and preserves observation`() {
         val store = ScheduleStore(app)
         val s = store.create(

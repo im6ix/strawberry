@@ -5,8 +5,20 @@ class FakeScheduleScheduler : ScheduleScheduler {
     val enqueuedNext = mutableListOf<Schedule>()
     val cancelled = mutableListOf<Long>()
     var cancelAllCount = 0
-    override fun replace(schedule: Schedule) { replaced += schedule }
-    override fun enqueueNext(schedule: Schedule) { enqueuedNext += schedule }
-    override fun cancel(scheduleId: Long) { cancelled += scheduleId }
+    var onReplace: (Schedule) -> Unit = {}
+    var onEnqueueNext: (Schedule) -> Unit = {}
+    var onCancel: (Long) -> Unit = {}
+    override fun replace(schedule: Schedule) {
+        onReplace(schedule)
+        replaced += schedule
+    }
+    override fun enqueueNext(schedule: Schedule) {
+        onEnqueueNext(schedule)
+        enqueuedNext += schedule
+    }
+    override fun cancel(scheduleId: Long) {
+        onCancel(scheduleId)
+        cancelled += scheduleId
+    }
     override fun cancelAll() { cancelAllCount++ }
 }

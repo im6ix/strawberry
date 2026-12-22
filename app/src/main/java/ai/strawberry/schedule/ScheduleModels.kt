@@ -51,3 +51,9 @@ data class ScheduleWorkerInput(
     val revision: Int,
     val scheduledFor: Long,
 )
+
+data class RunCompletion(
+    val run: ScheduleRun,
+    val schedule: Schedule,
+    val shouldEnqueueNext: Boolean,
+)

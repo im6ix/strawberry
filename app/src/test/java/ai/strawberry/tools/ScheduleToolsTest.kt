@@ -60,8 +60,8 @@ class ScheduleToolsTest {
         ScheduleCancelTool(store, scheduler),
     )
 
-    private fun info(run: ScheduleRunContext? = null): RunInfo =
-        RunInfo(chatId = chatId, modelId = "model-a", scheduleRun = run, clock = clock)
+    private fun info(run: ScheduleRunContext? = null, forChatId: Long = chatId): RunInfo =
+        RunInfo(chatId = forChatId, modelId = "model-a", scheduleRun = run, clock = clock)
 
     private fun call(
         name: String,
@@ -295,6 +295,87 @@ class ScheduleToolsTest {
         assertEquals(s.id, cancelled.getLong("cancelled"))
         assertNull(store.get(s.id))
         assertEquals(listOf(s.id, s.id), scheduler.cancelled)
+    }
+
+    @Test
+    fun `management tools are scoped to the active chat`() {
+        val mine = store.create(
+            chatId, "Mine", "Check mine", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 5000L, null, now = 100L,
+        )
+        val other = store.create(
+            chatId + 1, "Other", "Check other", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 5000L, null, now = 100L,
+        )
+
+        val listed = call("schedule_list", JSONObject()).getJSONArray("schedules")
+        assertEquals(1, listed.length())
+        assertEquals(mine.id, listed.getJSONObject(0).getLong("id"))
+
+        val otherListed = call("schedule_list", JSONObject(), info(forChatId = chatId + 1))
+            .getJSONArray("schedules")
+        assertEquals(1, otherListed.length())
+        assertEquals(other.id, otherListed.getJSONObject(0).getLong("id"))
+
+        val update = call("schedule_update", JSONObject().put("id", other.id).put("title", "Hijacked"))
+        assertTrue(update.has("error"))
+        val pause = call("schedule_pause", JSONObject().put("id", other.id))
+        assertTrue(pause.has("error"))
+        val cancel = call("schedule_cancel", JSONObject().put("id", other.id))
+        assertTrue(cancel.has("error"))
+
+        val saved = store.get(other.id)!!
+        assertEquals("Other", saved.title)
+        assertTrue(saved.enabled)
+        assertEquals(1, saved.revision)
+    }
+
+    @Test
+    fun `create scheduler failure rolls back schedule and returns tool error`() {
+        scheduler.onReplace = { throw IllegalStateException("scheduler unavailable") }
+
+        val result = call("schedule_create", createArgs())
+
+        assertTrue(result.has("error"))
+        assertTrue(result.getString("error").contains("scheduler unavailable"))
+        assertTrue(store.list().isEmpty())
+        assertEquals(0, createdCount)
+    }
+
+    @Test
+    fun `update scheduler failure rolls back schedule and returns tool error`() {
+        val s = store.create(
+            chatId, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 1234L, null, now = 100L,
+        )
+        scheduler.onReplace = { candidate ->
+            if (candidate.revision == 2) throw IllegalStateException("scheduler unavailable")
+        }
+
+        val result = call("schedule_update", JSONObject().put("id", s.id).put("cron", "0 10 * * *"))
+
+        assertTrue(result.has("error"))
+        assertTrue(result.getString("error").contains("scheduler unavailable"))
+        assertEquals(s, store.get(s.id))
+    }
+
+    @Test
+    fun `pause and cancel scheduler failures leave storage untouched`() {
+        val s = store.create(
+            chatId, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.REPORT, "model-a", 5000L, null, now = 100L,
+        )
+        scheduler.onCancel = { throw IllegalStateException("scheduler unavailable") }
+
+        val paused = call("schedule_pause", JSONObject().put("id", s.id))
+        assertTrue(paused.has("error"))
+        assertTrue(paused.getString("error").contains("scheduler unavailable"))
+        assertEquals(s, store.get(s.id))
+
+        val cancelled = call("schedule_cancel", JSONObject().put("id", s.id))
+        assertTrue(cancelled.has("error"))
+        assertTrue(cancelled.getString("error").contains("scheduler unavailable"))
+        assertEquals(s, store.get(s.id))
     }
 
     @Test

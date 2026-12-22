@@ -798,6 +798,27 @@ class ChatViewModelTest {
         )
     }
 
+    @Test
+    fun `opening a deleted chat is ignored and send never writes orphan messages`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        store.clearAll()
+        val vm = viewModel(store = store) { _ -> AgentRunner { _, _, _, _ -> "ok" } }
+
+        vm.open(9999L)
+        assertNull(vm.state.value.chatId)
+
+        val chat = store.newChat()
+        vm.open(chat)
+        store.clearAll()
+        vm.send("after external clear")
+
+        val state = vm.await { !it.isRunning }
+        assertTrue(state.chatId != null && state.chatId != chat)
+        val summaries = store.summaries()
+        assertEquals(1, summaries.size)
+        assertEquals(listOf("user", "assistant"), store.messages(summaries.single().id).map { it.role })
+    }
+
     private fun ChatViewModel.await(predicate: (ChatUiState) -> Boolean): ChatUiState =
         runBlocking { withTimeout(5_000) { state.first(predicate) } }
 

@@ -5,10 +5,16 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Collections
 
 /** Persists schedules, their run history, revisions, and verified monitor baselines. */
 class ScheduleStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+
+    /** Run ids owned by this process/store instance; older RUNNING rows are interrupted leftovers. */
+    private val liveRunIds: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -101,27 +107,77 @@ class ScheduleStore(context: Context) :
         }
 
     fun update(schedule: Schedule): Schedule {
-        val values = ContentValues().apply {
-            put("chat_id", schedule.chatId)
-            put("title", schedule.title)
-            put("prompt", schedule.prompt)
-            put("kind", schedule.kind.db())
-            putNullableString("cron", schedule.cron)
-            putNullableLong("run_at", schedule.runAt)
-            put("time_zone", schedule.timeZone)
-            put("mode", schedule.mode.db())
-            put("model_id", schedule.modelId)
-            put("enabled", if (schedule.enabled) 1 else 0)
-            put("revision", schedule.revision)
-            putNullableLong("next_run_at", schedule.nextRunAt)
-            put("created_at", schedule.createdAt)
-            put("updated_at", schedule.updatedAt)
-            putNullableLong("completed_at", schedule.completedAt)
-            putBaseline(schedule.baseline)
-        }
-        val updated = writableDatabase.update("schedules", values, "id = ?", arrayOf(schedule.id.toString()))
+        val updated = writableDatabase.update(
+            "schedules",
+            scheduleValues(schedule),
+            "id = ?",
+            arrayOf(schedule.id.toString()),
+        )
         check(updated == 1) { "schedule ${schedule.id} was not found" }
         return schedule
+    }
+
+    /** Updates a schedule and cancels any in-flight run atomically, e.g. for pause/edit. */
+    fun updateAndCancelActiveRuns(schedule: Schedule, now: Long): Schedule {
+        val db = writableDatabase
+        val runningIds = mutableListOf<Long>()
+        db.beginTransaction()
+        try {
+            db.query(
+                "schedule_runs",
+                arrayOf("id"),
+                "schedule_id = ? AND status = ?",
+                arrayOf(schedule.id.toString(), RunStatus.RUNNING.db()),
+                null,
+                null,
+                null,
+            ).use { cursor -> while (cursor.moveToNext()) runningIds += cursor.getLong(0) }
+
+            val updated = db.update(
+                "schedules",
+                scheduleValues(schedule),
+                "id = ?",
+                arrayOf(schedule.id.toString()),
+            )
+            check(updated == 1) { "schedule ${schedule.id} was not found" }
+            if (runningIds.isNotEmpty()) {
+                val runValues = ContentValues().apply {
+                    put("finished_at", now)
+                    put("status", RunStatus.CANCELLED.db())
+                    putNull("error")
+                }
+                db.update(
+                    "schedule_runs",
+                    runValues,
+                    "schedule_id = ? AND status = ?",
+                    arrayOf(schedule.id.toString(), RunStatus.RUNNING.db()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        liveRunIds.removeAll(runningIds.toSet())
+        return schedule
+    }
+
+    private fun scheduleValues(schedule: Schedule): ContentValues = ContentValues().apply {
+        put("chat_id", schedule.chatId)
+        put("title", schedule.title)
+        put("prompt", schedule.prompt)
+        put("kind", schedule.kind.db())
+        putNullableString("cron", schedule.cron)
+        putNullableLong("run_at", schedule.runAt)
+        put("time_zone", schedule.timeZone)
+        put("mode", schedule.mode.db())
+        put("model_id", schedule.modelId)
+        put("enabled", if (schedule.enabled) 1 else 0)
+        put("revision", schedule.revision)
+        putNullableLong("next_run_at", schedule.nextRunAt)
+        put("created_at", schedule.createdAt)
+        put("updated_at", schedule.updatedAt)
+        putNullableLong("completed_at", schedule.completedAt)
+        putBaseline(schedule.baseline)
     }
 
     fun advanceSchedule(
@@ -190,6 +246,7 @@ class ScheduleStore(context: Context) :
             putNull("observation_checked_at")
         }
         val id = writableDatabase.insertOrThrow("schedule_runs", null, values)
+        liveRunIds += id
         return checkNotNull(getRun(id)) { "run $id was not created" }
     }
 
@@ -278,7 +335,184 @@ class ScheduleStore(context: Context) :
         }
         val updated = writableDatabase.update("schedule_runs", values, "id = ?", arrayOf(runId.toString()))
         check(updated == 1) { "run $runId was not found" }
+        liveRunIds.remove(runId)
         return checkNotNull(getRun(runId)) { "run $runId was not found" }
+    }
+
+    /** Cancels a run only while it is still RUNNING; used when delivery lost its race with an edit. */
+    fun finishRunIfRunning(
+        runId: Long,
+        status: RunStatus,
+        error: String? = null,
+        messageId: Long? = null,
+        now: Long,
+    ): Boolean {
+        val values = ContentValues().apply {
+            put("finished_at", now)
+            put("status", status.db())
+            putNullableString("error", error)
+            putNullableLong("message_id", messageId)
+        }
+        val updated = writableDatabase.update(
+            "schedule_runs",
+            values,
+            "id = ? AND status = ?",
+            arrayOf(runId.toString(), RunStatus.RUNNING.db()),
+        )
+        if (updated == 1) liveRunIds.remove(runId)
+        return updated == 1
+    }
+
+    /**
+     * Atomically validates the schedule revision, finishes the run, and advances the schedule.
+     * Returns null when the schedule was edited, paused, deleted, or the run is no longer running.
+     */
+    fun finishRunAndAdvance(
+        runId: Long,
+        scheduleId: Long,
+        revision: Int,
+        status: RunStatus,
+        error: String? = null,
+        messageId: Long? = null,
+        now: Long,
+    ): RunCompletion? {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val run = db.query(
+                "schedule_runs",
+                null,
+                "id = ?",
+                arrayOf(runId.toString()),
+                null,
+                null,
+                null,
+            ).use { if (it.moveToFirst()) it.toRun() else null } ?: return null
+            val schedule = db.query(
+                "schedules",
+                null,
+                "id = ?",
+                arrayOf(scheduleId.toString()),
+                null,
+                null,
+                null,
+            ).use { if (it.moveToFirst()) it.toSchedule() else null } ?: return null
+
+            if (run.scheduleId != scheduleId || run.revision != revision) return null
+            if (run.status != RunStatus.RUNNING) return null
+            if (schedule.revision != revision || !schedule.enabled) return null
+
+            val nextRunAt: Long?
+            val enabled: Boolean
+            val completedAt: Long?
+            when (schedule.kind) {
+                ScheduleKind.RECURRING -> {
+                    nextRunAt = schedule.cron?.let { cron ->
+                        CronSchedule.parse(cron).nextAfter(
+                            Instant.ofEpochMilli(now),
+                            ZoneId.of(schedule.timeZone),
+                        )?.toEpochMilli()
+                    }
+                    enabled = true
+                    completedAt = null
+                }
+                ScheduleKind.ONCE -> {
+                    nextRunAt = null
+                    enabled = false
+                    completedAt = now
+                }
+            }
+
+            val runValues = ContentValues().apply {
+                put("finished_at", now)
+                put("status", status.db())
+                putNullableString("error", error)
+                putNullableLong("message_id", messageId)
+            }
+            val updatedRun = db.update(
+                "schedule_runs",
+                runValues,
+                "id = ? AND status = ?",
+                arrayOf(runId.toString(), RunStatus.RUNNING.db()),
+            )
+            if (updatedRun != 1) return null
+
+            val scheduleValues = ContentValues().apply {
+                putNullableLong("next_run_at", nextRunAt)
+                put("enabled", if (enabled) 1 else 0)
+                putNullableLong("completed_at", completedAt)
+                put("updated_at", now)
+            }
+            val updatedSchedule = db.update(
+                "schedules",
+                scheduleValues,
+                "id = ? AND revision = ?",
+                arrayOf(scheduleId.toString(), revision.toString()),
+            )
+            if (updatedSchedule != 1) return null
+
+            db.setTransactionSuccessful()
+            liveRunIds.remove(runId)
+            return RunCompletion(
+                run = run.copy(
+                    finishedAt = now,
+                    status = status,
+                    error = error,
+                    messageId = messageId,
+                ),
+                schedule = schedule.copy(
+                    nextRunAt = nextRunAt,
+                    enabled = enabled,
+                    completedAt = completedAt,
+                    updatedAt = now,
+                ),
+                shouldEnqueueNext = schedule.kind == ScheduleKind.RECURRING && nextRunAt != null,
+            )
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Marks RUNNING rows that do not belong to this live store instance as interrupted/cancelled. */
+    fun recoverInterruptedRuns(now: Long): Int {
+        val db = writableDatabase
+        val staleIds = mutableListOf<Long>()
+        db.beginTransaction()
+        try {
+            db.query(
+                "schedule_runs",
+                arrayOf("id"),
+                "status = ?",
+                arrayOf(RunStatus.RUNNING.db()),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    if (!liveRunIds.contains(id)) staleIds += id
+                }
+            }
+            if (staleIds.isNotEmpty()) {
+                val values = ContentValues().apply {
+                    put("finished_at", now)
+                    put("status", RunStatus.CANCELLED.db())
+                    put("error", "interrupted")
+                }
+                for (id in staleIds) {
+                    db.update(
+                        "schedule_runs",
+                        values,
+                        "id = ? AND status = ?",
+                        arrayOf(id.toString(), RunStatus.RUNNING.db()),
+                    )
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return staleIds.size
     }
 
     fun getRun(id: Long): ScheduleRun? =

@@ -5,6 +5,7 @@ import ai.strawberry.schedule.FakeScheduleScheduler
 import ai.strawberry.schedule.ScheduleKind
 import ai.strawberry.schedule.ScheduleMode
 import ai.strawberry.settings.FakeKeyProvider
+import android.Manifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,6 +37,14 @@ class AppContainerTest {
 
     @Test
     fun `clearSchedules clears store and cancels all scheduler work`() {
+        val app = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        container.notifier.notify(1L, "Uni", "Update", 11)
+        assertEquals(
+            1,
+            org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+                .allNotifications.size,
+        )
         container.scheduleStore.create(
             chatId = 1L,
             title = "Uni",
@@ -56,6 +65,10 @@ class AppContainerTest {
 
         assertTrue(container.scheduleStore.list().isEmpty())
         assertEquals(1, scheduler.cancelAllCount)
+        assertTrue(
+            org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+                .allNotifications.isEmpty(),
+        )
     }
 
     @Test

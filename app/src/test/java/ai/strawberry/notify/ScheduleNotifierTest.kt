@@ -66,6 +66,17 @@ class ScheduleNotifierTest {
     }
 
     @Test
+    fun `cancelAll clears posted scheduled notifications`() {
+        val notifier = ScheduleNotifier(app, AppPresence())
+        notifier.notify(42L, "T", "body", 8)
+        assertNotNull(shadowOf(manager).getNotification(8))
+
+        notifier.cancelAll()
+
+        assertNull(shadowOf(manager).getNotification(8))
+    }
+
+    @Test
     fun `denied permission skips notification without crashing`() {
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val notifier = ScheduleNotifier(app, AppPresence())

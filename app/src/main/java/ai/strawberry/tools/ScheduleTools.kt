@@ -18,6 +18,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
+import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -140,8 +141,12 @@ class ScheduleCreateTool(
             }
             onScheduleCreated()
             ToolResult(true, existingScheduleJson(created).put("timing", timingText(created)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalArgumentException) {
             ToolResult.error(e.message ?: "invalid arguments")
+        } catch (e: Exception) {
+            ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
         }
     }
 }
@@ -159,8 +164,10 @@ class ScheduleListTool(private val store: ScheduleStore) : Tool {
     )
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
+        val chatId = ctx.info.chatId
+            ?: return ToolResult.error("schedule tools require an active chat")
         val schedules = JSONArray()
-        for (schedule in store.list()) {
+        for (schedule in store.list().filter { it.chatId == chatId }) {
             val lastStatus = store.latestRun(schedule.id)?.status?.name ?: JSONObject.NULL
             schedules.put(existingScheduleJson(schedule).put("lastRunStatus", lastStatus))
         }
@@ -198,8 +205,11 @@ class ScheduleUpdateTool(
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
             val now = clock.millis()
+            val chatId = ctx.info.chatId
+                ?: return ToolResult.error("schedule tools require an active chat")
             val id = parseId(args)
-            val existing = store.get(id) ?: return ToolResult.error("schedule not found: $id")
+            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+                ?: return ToolResult.error("schedule not found: $id")
 
             val title = if (args.has("title")) requiredText(args, "title") else existing.title
             val prompt = if (args.has("prompt")) requiredText(args, "prompt") else existing.prompt
@@ -263,12 +273,34 @@ class ScheduleUpdateTool(
                 completedAt = if (enabled) null else existing.completedAt,
                 baseline = baseline,
             )
-            store.update(updated)
-            scheduler.cancel(id)
-            if (enabled) scheduler.replace(updated)
+            try {
+                scheduler.cancel(id)
+            } catch (e: Exception) {
+                return ToolResult.error("couldn't schedule the check: ${e.message ?: "scheduling failed"}")
+            }
+            try {
+                store.updateAndCancelActiveRuns(updated, now)
+            } catch (e: Exception) {
+                runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
+                return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
+            }
+            if (enabled) {
+                try {
+                    scheduler.replace(updated)
+                } catch (e: Exception) {
+                    runCatching { store.update(existing) }
+                    runCatching { scheduler.cancel(id) }
+                    runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
+                    return ToolResult.error("couldn't schedule the check: ${e.message ?: "scheduling failed"}")
+                }
+            }
             ToolResult(true, existingScheduleJson(updated).put("timing", timingText(updated)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalArgumentException) {
             ToolResult.error(e.message ?: "invalid arguments")
+        } catch (e: Exception) {
+            ToolResult.error("schedule update failed: ${e.message ?: "storage failed"}")
         }
     }
 }
@@ -291,19 +323,35 @@ class SchedulePauseTool(
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
             val now = clock.millis()
+            val chatId = ctx.info.chatId
+                ?: return ToolResult.error("schedule tools require an active chat")
             val id = parseId(args)
-            val existing = store.get(id) ?: return ToolResult.error("schedule not found: $id")
+            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+                ?: return ToolResult.error("schedule not found: $id")
             val updated = existing.copy(
                 enabled = false,
                 nextRunAt = null,
                 revision = existing.revision + 1,
                 updatedAt = now,
             )
-            store.update(updated)
-            scheduler.cancel(id)
+            try {
+                scheduler.cancel(id)
+            } catch (e: Exception) {
+                return ToolResult.error("couldn't schedule the check: ${e.message ?: "scheduling failed"}")
+            }
+            try {
+                store.updateAndCancelActiveRuns(updated, now)
+            } catch (e: Exception) {
+                runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
+                return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
+            }
             ToolResult(true, existingScheduleJson(updated).put("timing", timingText(updated)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalArgumentException) {
             ToolResult.error(e.message ?: "invalid arguments")
+        } catch (e: Exception) {
+            ToolResult.error("schedule pause failed: ${e.message ?: "storage failed"}")
         }
     }
 }
@@ -325,13 +373,29 @@ class ScheduleCancelTool(
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
+            val chatId = ctx.info.chatId
+                ?: return ToolResult.error("schedule tools require an active chat")
             val id = parseId(args)
-            store.get(id) ?: return ToolResult.error("schedule not found: $id")
-            store.delete(id)
-            scheduler.cancel(id)
+            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+                ?: return ToolResult.error("schedule not found: $id")
+            try {
+                scheduler.cancel(id)
+            } catch (e: Exception) {
+                return ToolResult.error("couldn't cancel the check: ${e.message ?: "scheduling failed"}")
+            }
+            try {
+                store.delete(id)
+            } catch (e: Exception) {
+                runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
+                return ToolResult.error("couldn't delete the schedule: ${e.message ?: "storage failed"}")
+            }
             ToolResult(true, JSONObject().put("cancelled", id))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IllegalArgumentException) {
             ToolResult.error(e.message ?: "invalid arguments")
+        } catch (e: Exception) {
+            ToolResult.error("schedule cancel failed: ${e.message ?: "storage failed"}")
         }
     }
 }

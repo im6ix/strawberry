@@ -76,10 +76,12 @@ class SettingsViewModel(
     }
 
     fun clearHistory() {
+        // Cancel schedules and pending background work before clearing chats so a racing run
+        // cannot deliver a message into the freshly cleared history.
+        onHistoryCleared()
         store.clearAll()
         ImageStore.clear(context)
         _chatCount.value = store.summaries().size
-        onHistoryCleared()
     }
 
 }

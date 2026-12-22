@@ -162,8 +162,8 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             onApiKeySaved = refreshModels,
             onHistoryCleared = {
-                chatViewModel.clearHistory()
                 container.clearSchedules()
+                chatViewModel.clearHistory()
             },
         )
         lifecycleScope.launch {
@@ -302,6 +302,7 @@ class MainActivity : ComponentActivity() {
         val chatId = intent.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L)
         if (chatId <= 0L) return
         intent.removeExtra(ScheduleNotifier.EXTRA_CHAT_ID)
+        if (!container.chatStore.chatExists(chatId)) return
         chatViewModel.open(chatId)
         screen = Screen.Chat
     }
