@@ -58,7 +58,7 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
         content: String,
         attachmentPath: String? = null,
         attachmentMime: String? = null,
-    ) {
+    ): Long {
         val values = ContentValues().apply {
             put("chat_id", chatId)
             put("role", role)
@@ -66,7 +66,7 @@ class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("attachment_path", attachmentPath)
             put("attachment_mime", attachmentMime)
         }
-        writableDatabase.insertOrThrow("messages", null, values)
+        return writableDatabase.insertOrThrow("messages", null, values)
     }
 
     private fun rowIdAt(chatId: Long, index: Int): Long? = readableDatabase.rawQuery(

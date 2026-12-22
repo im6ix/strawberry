@@ -15,6 +15,18 @@ import org.robolectric.annotation.Config
 class ChatStoreTest {
 
     @Test
+    fun `saveMessage returns sequential inserted ids`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+
+        val first = store.saveMessage(chat, "user", "one")
+        val second = store.saveMessage(chat, "assistant", "two")
+
+        assertTrue(first > 0)
+        assertEquals(first + 1, second)
+    }
+
+    @Test
     fun `messages round-trip in order`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
