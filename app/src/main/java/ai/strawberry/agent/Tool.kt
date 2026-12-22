@@ -1,6 +1,7 @@
 package ai.strawberry.agent
 
 import ai.strawberry.browse.ExtractedPage
+import java.time.Clock
 import org.json.JSONObject
 
 interface Tool {
@@ -15,7 +16,20 @@ data class ToolResult(val ok: Boolean, val json: JSONObject) {
     }
 }
 
-class RunContext(val cache: PageCache, val emit: (ActivityEvent) -> Unit)
+data class ScheduleRunContext(val scheduleId: Long, val runId: Long)
+
+data class RunInfo(
+    val chatId: Long? = null,
+    val modelId: String? = null,
+    val scheduleRun: ScheduleRunContext? = null,
+    val clock: Clock = Clock.systemDefaultZone(),
+)
+
+class RunContext(
+    val cache: PageCache,
+    val emit: (ActivityEvent) -> Unit,
+    val info: RunInfo = RunInfo(),
+)
 
 class PageCache {
     private val byUrl = LinkedHashMap<String, ExtractedPage>()

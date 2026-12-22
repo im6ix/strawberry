@@ -2,11 +2,13 @@ package ai.strawberry.agent
 
 import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
+import java.time.ZonedDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.Continuation
@@ -66,8 +68,11 @@ class AgentLoopTest {
     private fun call(id: String, name: String, args: String = "{}") =
         PendingToolCall(0, id, name, args)
 
+    private val fixedNow = ZonedDateTime.parse("2026-12-23T09:30:00+01:00[Europe/Berlin]")
+    private val prompt = SystemPrompt.text(fixedNow)
+
     private fun runLoop(
-        client: GoApiClient,
+        client: ChatModel,
         registry: ToolRegistry = ToolRegistry(emptyList()),
         turn: ChatMessage = ChatMessage("user", "find reviews"),
         history: List<ChatMessage> = emptyList(),
@@ -75,7 +80,8 @@ class AgentLoopTest {
         maxToolCalls: Int = 20,
         cache: PageCache = PageCache(),
     ): String = runSuspending {
-        AgentLoop(client, registry, maxToolCalls, cache).run("test-model", turn, history) { events += it }
+        AgentLoop(client, registry, maxToolCalls, cache, systemPrompt = prompt)
+            .run("test-model", turn, history) { events += it }
     }
 
     private fun fixture(name: String): String =
@@ -107,7 +113,7 @@ class AgentLoopTest {
         assertEquals(2, client.requests.size)
 
         val sent = client.requests[1].messages
-        assertEquals(ChatMessage("system", SystemPrompt.text), sent[0])
+        assertEquals(ChatMessage("system", prompt), sent[0])
         assertEquals(ChatMessage("user", "find reviews"), sent[1])
         assertEquals("assistant", sent[2].role)
         assertEquals("Let me look.", sent[2].content)
@@ -246,7 +252,7 @@ class AgentLoopTest {
 
         assertEquals(
             listOf(
-                ChatMessage("system", SystemPrompt.text),
+                ChatMessage("system", prompt),
                 ChatMessage("user", "earlier"),
                 ChatMessage("assistant", "answer"),
                 ChatMessage("user", "follow-up"),
@@ -262,7 +268,7 @@ class AgentLoopTest {
         runLoop(client, turn = ChatMessage("user", "find reviews"))
 
         assertEquals(
-            listOf(ChatMessage("system", SystemPrompt.text), ChatMessage("user", "find reviews")),
+            listOf(ChatMessage("system", prompt), ChatMessage("user", "find reviews")),
             client.requests.single().messages,
         )
     }
@@ -324,6 +330,28 @@ class AgentLoopTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `scripted model drives a real tool and sees tool result in second request`() {
+        val tool = FakeTool("visit") { args, _ ->
+            ToolResult(true, JSONObject().put("ok", true).put("url", args.getString("url")))
+        }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("visit", JSONObject().put("url", "https://example.com")),
+            ScriptedModel.Step.Answer("done"),
+        )
+        val events = mutableListOf<LoopEvent>()
+
+        val answer = runLoop(model, ToolRegistry(listOf(tool)), events = events)
+
+        assertEquals("done", answer)
+        assertEquals(2, model.requests.size)
+        val toolMessage = model.requests[1].messages.last()
+        assertEquals("tool", toolMessage.role)
+        assertEquals("call_1", toolMessage.toolCallId)
+        assertEquals("https://example.com", JSONObject(toolMessage.content).getString("url"))
+        assertTrue(events.any { it is LoopEvent.ToolFinished && it.result.ok })
     }
 
     @Test

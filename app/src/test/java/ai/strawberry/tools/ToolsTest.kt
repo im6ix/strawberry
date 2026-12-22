@@ -101,7 +101,7 @@ class ToolsTest {
     private fun context(
         cache: PageCache = PageCache(),
         events: MutableList<ActivityEvent> = mutableListOf(),
-    ): RunContext = RunContext(cache) { events += it }
+    ): RunContext = RunContext(cache, emit = { events += it })
 
     private fun searcher(code: Int, body: String): DdgSearcher = DdgSearcher(
         OkHttpClient.Builder().addInterceptor { chain ->

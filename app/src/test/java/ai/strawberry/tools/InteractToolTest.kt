@@ -23,7 +23,7 @@ class InteractToolTest {
     private fun context(vararg events: MutableList<ActivityEvent>): RunContext {
         val cache = PageCache()
         cache.put(ExtractedPage("p1", "https://shop.example/reviews", "Reviews", "old text", emptyList()))
-        return RunContext(cache) { event -> events.firstOrNull()?.add(event) ?: Unit }
+        return RunContext(cache, emit = { event -> events.firstOrNull()?.add(event) ?: Unit })
     }
 
     @Test

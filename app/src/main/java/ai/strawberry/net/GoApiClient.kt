@@ -22,7 +22,7 @@ open class GoApiClient(
     private val baseUrl: String,
     private val apiKey: String,
     private val sessionId: String = "strawberry",
-) {
+) : ChatModel {
 
     // Reasoning models can pause before the first token or between deltas; a read timeout must
     // never turn a live stream into a silent partial answer.
@@ -46,7 +46,7 @@ open class GoApiClient(
         }
     }
 
-    open suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+    override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
         val request = Request.Builder()
             .url(baseUrl)
             .header("Authorization", "Bearer $apiKey")

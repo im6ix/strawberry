@@ -1,18 +1,21 @@
 package ai.strawberry.agent
 
 import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
-import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import kotlin.coroutines.cancellation.CancellationException
+import java.time.ZonedDateTime
 import org.json.JSONObject
 
 class AgentLoop(
-    private val client: GoApiClient,
+    private val client: ChatModel,
     private val registry: ToolRegistry,
     private val maxToolCalls: Int = DEFAULT_MAX_TOOL_CALLS,
     private val cache: PageCache = PageCache(),
+    private val systemPrompt: String = SystemPrompt.text(ZonedDateTime.now()),
+    private val runInfo: (String) -> RunInfo = { RunInfo() },
 ) {
 
     suspend fun run(
@@ -21,10 +24,10 @@ class AgentLoop(
         history: List<ChatMessage>,
         emit: (LoopEvent) -> Unit,
     ): String {
-        val messages = mutableListOf(ChatMessage("system", SystemPrompt.text))
+        val messages = mutableListOf(ChatMessage("system", systemPrompt))
         messages += history
         messages += turn
-        val ctx = RunContext(cache) { emit(it) }
+        val ctx = RunContext(cache, { emit(it) }, runInfo(model))
         var executed = 0
         var lastText = ""
 
