@@ -3,6 +3,7 @@ package ai.strawberry.ui.chat
 import ai.strawberry.agent.ScriptedModel
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.approval.ApprovalManager
+import ai.strawberry.approval.ApprovalResult
 import ai.strawberry.approval.ApprovalWorkScheduler
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.net.ChatModel
@@ -26,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -242,6 +244,74 @@ class ChatViewModelApprovalTest {
         }
         assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
         assertEquals(2, model.calls)
+        assertTrue(store.messages(thread.id).none { it.role == "assistant" })
+    }
+
+    @Test
+    fun `deleting a card while a foreground continuation waits does not resume`() {
+        val app = RuntimeEnvironment.getApplication()
+        val agent = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.mainThread(agent.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Which exam?")
+                    .put("options", JSONArray().put("Math")),
+                id = "call_ask",
+            ),
+            ScriptedModel.Step.Answer("Should not run."),
+        )
+        val runner = TurnChainRunner(
+            store = store,
+            agents = agents,
+            client = model,
+            defaultModel = { "model-a" },
+            approvalStore = approvals,
+            approvalTtlMillis = { 24L * 60L * 60L * 1000L },
+            clock = clock,
+            zone = ZoneOffset.UTC,
+        )
+        val manager = ApprovalManager(
+            approvals = approvals,
+            agents = agents,
+            chatStore = store,
+            scheduleStore = null,
+            notifier = ScheduleNotifier(app, AppPresence()),
+            presence = AppPresence().apply { setForeground(true) },
+            chatEvents = ChatEvents(),
+            scheduler = FakeScheduler(),
+            clock = clock,
+        )
+        val parked = runBlocking { runner.run(thread.id, "check my exams") }
+        val approval = approvals.get(parked.approvalId!!)!!
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+
+        val result = runBlocking {
+            var outcome: ApprovalResult? = null
+            val job = launch {
+                outcome = manager.answerAndResume(
+                    approvalId = approval.id,
+                    option = "Math",
+                    runner = runner,
+                    beforeResume = {
+                        started.complete(Unit)
+                        gate.await()
+                    },
+                )
+            }
+            started.await()
+            val removed = store.deleteMessageAt(thread.id, 1)
+            manager.onApprovalCardsRemoved(removed, "message deleted")
+            gate.complete(Unit)
+            job.join()
+            outcome
+        }
+
+        assertTrue(result is ApprovalResult.Cancelled || result is ApprovalResult.Dropped)
+        assertEquals(1, model.requests.size)
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
         assertTrue(store.messages(thread.id).none { it.role == "assistant" })
     }
 

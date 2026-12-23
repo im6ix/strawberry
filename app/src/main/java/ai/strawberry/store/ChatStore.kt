@@ -475,23 +475,29 @@ open class ChatStore(context: android.content.Context) {
                 arrayOf(ApprovalStatus.PENDING.db()) + args,
             ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
         }.distinct()
-        val activeCheckpointIds = approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+        val cancellableCheckpointIds = approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
             val args = chunk.map { it.toString() }.toTypedArray()
             val placeholders = chunk.joinToString(",") { "?" }
             db.rawQuery(
                 "SELECT DISTINCT approval_id FROM run_checkpoints " +
-                    "WHERE status = ? AND approval_id IN ($placeholders)",
-                arrayOf(CheckpointStatus.ACTIVE.db()) + args,
+                    "WHERE status IN (?, ?) AND approval_id IN ($placeholders)",
+                arrayOf(
+                    CheckpointStatus.ACTIVE.db(),
+                    CheckpointStatus.RESUMED.db(),
+                ) + args,
             ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
         }.distinct()
-        activeCheckpointIds.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+        cancellableCheckpointIds.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
             val args = chunk.map { it.toString() }.toTypedArray()
             val placeholders = chunk.joinToString(",") { "?" }
             db.update(
                 "run_checkpoints",
                 ContentValues().apply { put("status", CheckpointStatus.CANCELLED.db()) },
-                "status = ? AND approval_id IN ($placeholders)",
-                arrayOf(CheckpointStatus.ACTIVE.db()) + args,
+                "status IN (?, ?) AND approval_id IN ($placeholders)",
+                arrayOf(
+                    CheckpointStatus.ACTIVE.db(),
+                    CheckpointStatus.RESUMED.db(),
+                ) + args,
             )
             db.update(
                 "approvals",
@@ -517,7 +523,7 @@ open class ChatStore(context: android.content.Context) {
                 arrayOf(ApprovalStatus.PENDING.db()) + args,
             )
         }
-        return (activeCheckpointIds + pendingApprovalIds).distinct()
+        return (cancellableCheckpointIds + pendingApprovalIds).distinct()
     }
 
     /** Direct threads derive their title from their first user message unless the title was explicitly set. */

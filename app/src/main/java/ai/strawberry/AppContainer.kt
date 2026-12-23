@@ -78,13 +78,6 @@ class AppContainer(
     val clock: Clock = clock
     val zone: ZoneId = zone
 
-    init {
-        chatStore.onBeforeThreadDelete = { threadId -> approvalManager.cancelThreadWork(threadId) }
-        chatStore.onThreadDeleted = { threadId -> chatEvents.notifyChanged(threadId) }
-        scheduleStore.recoverInterruptedRuns(clock.millis())
-        runCatching { approvalManager.expireOverdue() }
-    }
-
     // Deferred so constructing the application graph in unit tests does not require
     // WorkManager to be initialized before a test scheduler override is supplied.
     val scheduler: ScheduleScheduler by lazy {
@@ -142,6 +135,15 @@ class AppContainer(
             },
             localResume = { approvalId, emit -> resumeForegroundLocally(approvalId, emit) },
         )
+    }
+
+    init {
+        chatStore.onBeforeThreadDelete = { threadId -> approvalManager.cancelThreadWork(threadId) }
+        chatStore.onThreadDeleted = { threadId -> chatEvents.notifyChanged(threadId) }
+        val startupNow = clock.millis()
+        scheduleStore.recoverInterruptedRuns(startupNow)
+        runCatching { approvalManager.recoverInterruptedResumes(startupNow) }
+        runCatching { approvalManager.expireOverdue(startupNow) }
     }
 
     fun foregroundScheduleTools(onScheduleCreated: () -> Unit = {}): List<Tool> = listOf(

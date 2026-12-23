@@ -268,6 +268,17 @@ class ApprovalStore(context: Context) {
             "id ASC",
         ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCheckpoint()) } }
 
+    fun checkpointsWithStatus(status: CheckpointStatus): List<StoredCheckpoint> =
+        helper.readableDatabase.query(
+            "run_checkpoints",
+            CHECKPOINT_COLUMNS,
+            "status = ?",
+            arrayOf(status.db()),
+            null,
+            null,
+            "id ASC",
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCheckpoint()) } }
+
     /** Cancels a pending or answered-but-unresumed approval along with its checkpoint. */
     fun cancelPendingOrActive(approvalId: Long, now: Long): Approval? {
         val db = helper.writableDatabase
@@ -308,6 +319,27 @@ class ApprovalStore(context: Context) {
             "approval_id = ?",
             arrayOf(approvalId.toString()),
         ) > 0
+
+    /** Atomically claims an active checkpoint for one answer, refusing cancelled/deleted cards. */
+    fun claimActiveCheckpoint(approvalId: Long): Boolean {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val approval = queryApproval(db, approvalId)
+            if (approval == null || approval.status != ApprovalStatus.ANSWERED) return false
+            val updated = db.update(
+                "run_checkpoints",
+                ContentValues().apply { put("status", CheckpointStatus.RESUMED.db()) },
+                "approval_id = ? AND status = ?",
+                arrayOf(approvalId.toString(), CheckpointStatus.ACTIVE.db()),
+            )
+            if (updated <= 0) return false
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     private fun recordAlwaysAllowGrant(
         db: SQLiteDatabase,

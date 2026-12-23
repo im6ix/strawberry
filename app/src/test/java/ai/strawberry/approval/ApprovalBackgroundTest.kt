@@ -133,6 +133,26 @@ class ApprovalBackgroundTest {
         return schedule.id to approval.id
     }
 
+    private fun blockingResumeManager(
+        started: CompletableDeferred<Unit>,
+        gate: CompletableDeferred<Unit>,
+    ) = ApprovalManager(
+        approvals = container.approvalStore,
+        agents = container.agentStore,
+        chatStore = container.chatStore,
+        scheduleStore = container.scheduleStore,
+        notifier = container.notifier,
+        presence = ai.strawberry.notify.AppPresence(),
+        chatEvents = ai.strawberry.store.ChatEvents(),
+        scheduler = approvalScheduler,
+        clock = clock,
+        backgroundResume = { _, _, _, _ ->
+            started.complete(Unit)
+            gate.await()
+            BackgroundResumeResult.Answer("never delivered")
+        },
+    )
+
     @Test
     fun `background scheduled run parks advances next run and answer enqueues continuation`() {
         val (scheduleId, approvalId) = parkScheduleRun()
@@ -218,6 +238,163 @@ class ApprovalBackgroundTest {
     }
 
     @Test
+    fun `deleting a thread during in-flight background resume cancels parked run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val manager = blockingResumeManager(started, gate)
+
+        val outcome = runBlocking {
+            var result: ApprovalResult? = null
+            val job = launch { result = manager.resumeAnswered(approvalId) }
+            started.await()
+            assertEquals(
+                CheckpointStatus.RESUMED,
+                container.approvalStore.checkpointForApproval(approvalId)!!.status,
+            )
+            container.approvalManager.deleteThread(chatId)
+            assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+            gate.complete(Unit)
+            job.join()
+            result
+        }
+
+        assertTrue(outcome is ApprovalResult.Dropped || outcome is ApprovalResult.Cancelled)
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(container.chatStore.messages(chatId).isEmpty())
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `deleting an answered card during in-flight background resume cancels parked run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val manager = blockingResumeManager(started, gate)
+
+        val outcome = runBlocking {
+            var result: ApprovalResult? = null
+            val job = launch { result = manager.resumeAnswered(approvalId) }
+            started.await()
+            val removed = container.chatStore.deleteMessageAt(chatId, 0)
+            container.approvalManager.onApprovalCardsRemoved(removed, "message deleted")
+            assertEquals(listOf(approvalId), removed)
+            assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+            gate.complete(Unit)
+            job.join()
+            result
+        }
+
+        assertTrue(outcome is ApprovalResult.Dropped || outcome is ApprovalResult.Cancelled)
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(approvalId)!!.status)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `restart re-enqueues answered active background checkpoint and resumes it`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+
+        model.enqueue(ScriptedModel.Step.Answer("Resumed after restart."))
+        val restarted = AppContainer(
+            context = app,
+            clock = clock,
+            zone = utc,
+            keyProvider = FakeKeyProvider(),
+            schedulerOverride = scheduleScheduler,
+            approvalWorkSchedulerOverride = approvalScheduler,
+            modelFactory = { _, _ -> model },
+        )
+
+        assertTrue(approvalId in approvalScheduler.continuations)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            restarted.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.PARKED, restarted.scheduleStore.latestRun(scheduleId)!!.status)
+
+        val worker = TestListenableWorkerBuilder.from(app, ApprovalContinuationWorker::class.java)
+            .setWorkerFactory(restarted.workerFactory)
+            .setInputData(
+                workDataOf(ApprovalContinuationWorker.KEY_APPROVAL_ID to approvalId),
+            )
+            .build()
+        val result = runBlocking { worker.doWork() }
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals("Resumed after restart.", container.chatStore.messages(chatId).last().content)
+        assertEquals(RunStatus.SUCCEEDED, restarted.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(
+            CheckpointStatus.RESUMED,
+            restarted.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+    }
+
+    @Test
+    fun `restart cancels stale resumed background checkpoint and parked run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        assertTrue(container.approvalStore.claimActiveCheckpoint(approvalId))
+        assertEquals(
+            CheckpointStatus.RESUMED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+
+        val restarted = AppContainer(
+            context = app,
+            clock = clock,
+            zone = utc,
+            keyProvider = FakeKeyProvider(),
+            schedulerOverride = scheduleScheduler,
+            approvalWorkSchedulerOverride = approvalScheduler,
+            modelFactory = { _, _ -> model },
+        )
+
+        val run = restarted.scheduleStore.latestRun(scheduleId)!!
+        assertEquals(RunStatus.CANCELLED, run.status)
+        assertEquals("interrupted", run.error)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            restarted.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+    }
+
+    @Test
+    fun `worker retry drops stale resumed checkpoint and cancels parked run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        assertTrue(container.approvalStore.claimActiveCheckpoint(approvalId))
+
+        val result = runBlocking { container.approvalManager.resumeAnswered(approvalId) }
+
+        assertTrue(result is ApprovalResult.Dropped)
+        val run = container.scheduleStore.latestRun(scheduleId)!!
+        assertEquals(RunStatus.CANCELLED, run.status)
+        assertEquals("interrupted", run.error)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+    }
+
+    @Test
     fun `deleting an approval card cancels its parked background run and notification`() {
         val (scheduleId, approvalId) = parkScheduleRun()
         assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
@@ -232,6 +409,124 @@ class ApprovalBackgroundTest {
             CheckpointStatus.CANCELLED,
             container.approvalStore.checkpointForApproval(approvalId)!!.status,
         )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `deleting an approval card while background continuation waits does not resume`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        model.enqueue(ScriptedModel.Step.Answer("Should not be delivered."))
+        container.presence.setForeground(true)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val callsBefore = model.requests.size
+
+        val result = runBlocking {
+            var outcome: ApprovalResult? = null
+            val job = launch {
+                outcome = container.approvalManager.answerAndResume(
+                    approvalId = approvalId,
+                    option = "Yes",
+                    beforeResume = {
+                        started.complete(Unit)
+                        gate.await()
+                    },
+                )
+            }
+            started.await()
+            val removed = container.chatStore.deleteMessageAt(chatId, 0)
+            container.approvalManager.onApprovalCardsRemoved(removed, "message deleted")
+            gate.complete(Unit)
+            job.join()
+            outcome
+        }
+
+        assertTrue(result is ApprovalResult.Cancelled || result is ApprovalResult.Dropped)
+        assertEquals(callsBefore, model.requests.size)
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `pausing a schedule while background continuation waits does not resume`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        model.enqueue(ScriptedModel.Step.Answer("Should not be delivered."))
+        container.presence.setForeground(true)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val callsBefore = model.requests.size
+        val pause = container.foregroundScheduleTools().single { it.name == "schedule_pause" }
+
+        val result = runBlocking {
+            var outcome: ApprovalResult? = null
+            val job = launch {
+                outcome = container.approvalManager.answerAndResume(
+                    approvalId = approvalId,
+                    option = "Yes",
+                    beforeResume = {
+                        started.complete(Unit)
+                        gate.await()
+                    },
+                )
+            }
+            started.await()
+            val paused = pause.execute(
+                JSONObject().put("id", scheduleId),
+                RunContext(PageCache(), {}, RunInfo(chatId = chatId)),
+            )
+            assertTrue(paused.ok)
+            gate.complete(Unit)
+            job.join()
+            outcome
+        }
+
+        assertTrue(result is ApprovalResult.Cancelled || result is ApprovalResult.Dropped)
+        assertEquals(callsBefore, model.requests.size)
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `deleting a thread while background continuation waits does not resume`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        model.enqueue(ScriptedModel.Step.Answer("Should not be delivered."))
+        container.presence.setForeground(true)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val callsBefore = model.requests.size
+
+        val result = runBlocking {
+            var outcome: ApprovalResult? = null
+            val job = launch {
+                outcome = container.approvalManager.answerAndResume(
+                    approvalId = approvalId,
+                    option = "Yes",
+                    beforeResume = {
+                        started.complete(Unit)
+                        gate.await()
+                    },
+                )
+            }
+            started.await()
+            container.approvalManager.deleteThread(chatId)
+            gate.complete(Unit)
+            job.join()
+            outcome
+        }
+
+        assertTrue(result is ApprovalResult.Cancelled || result is ApprovalResult.Dropped)
+        assertEquals(callsBefore, model.requests.size)
         assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
         assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
     }
