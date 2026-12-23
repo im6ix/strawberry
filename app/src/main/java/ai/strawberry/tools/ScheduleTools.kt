@@ -253,23 +253,25 @@ class ScheduleUpdateTool(
             } catch (e: Exception) {
                 return ToolResult.error("couldn't schedule the check: ${e.message ?: "scheduling failed"}")
             }
-            try {
-                store.updateAndCancelActiveRuns(updated, now)
-            } catch (e: Exception) {
-                runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
-                return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
-            }
-            runCatching { onScheduleStopped(id) }
+            // Schedule the replacement before cancelling the active run/approval so a scheduler
+            // failure leaves the existing parked task intact.
             if (enabled) {
                 try {
                     scheduler.replace(updated)
                 } catch (e: Exception) {
-                    runCatching { store.update(existing) }
                     runCatching { scheduler.cancel(id) }
                     runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
                     return ToolResult.error("couldn't schedule the check: ${e.message ?: "scheduling failed"}")
                 }
             }
+            try {
+                store.updateAndCancelActiveRuns(updated, now)
+            } catch (e: Exception) {
+                if (enabled) runCatching { scheduler.cancel(id) }
+                runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
+                return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
+            }
+            runCatching { onScheduleStopped(id) }
             ToolResult(true, existingScheduleJson(updated).put("timing", timingText(updated)))
         } catch (e: CancellationException) {
             throw e

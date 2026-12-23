@@ -56,6 +56,8 @@ data class ChatUiState(
     val approvals: List<Approval> = emptyList(),
     /** Approval tapped from a notification, scrolled to once the chat is visible. */
     val focusedApprovalId: Long? = null,
+    /** Bumped on every approval notification focus request so re-tapping the same card scrolls again. */
+    val approvalFocusRequest: Long = 0L,
     val modelId: String = ModelCatalog.defaultId,
     val memberModelIds: List<String> = emptyList(),
     val chatId: Long? = null,

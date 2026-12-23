@@ -25,6 +25,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -233,6 +237,96 @@ class ApprovalBackgroundTest {
     }
 
     @Test
+    fun `deleting an answered card does not cancel the run reparked on a newer approval`() {
+        val (scheduleId, firstApprovalId) = parkScheduleRun()
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Confirm the second step?")
+                    .put("options", JSONArray().put("Yes")),
+                id = "call_2",
+            ),
+        )
+        model.enqueue(ScriptedModel.Step.Answer("Finished after the second approval."))
+
+        val firstAnswer = runBlocking {
+            container.approvalManager.answerAndResume(firstApprovalId, "Yes")
+        }
+        assertTrue(firstAnswer is ApprovalResult.Enqueued)
+        val resumedFirst = runBlocking {
+            container.approvalManager.resumeAnswered(firstApprovalId)
+        }
+        assertTrue(resumedFirst is ApprovalResult.ParkedAgain)
+        val secondApprovalId = (resumedFirst as ApprovalResult.ParkedAgain).newApprovalId
+        assertEquals(
+            CheckpointStatus.RESUMED,
+            container.approvalStore.checkpointForApproval(firstApprovalId)!!.status,
+        )
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.checkpointForApproval(secondApprovalId)!!.status,
+        )
+        assertEquals(RunStatus.PARKED, container.scheduleStore.latestRun(scheduleId)!!.status)
+
+        val removed = container.chatStore.deleteMessageAt(chatId, 0)
+        container.approvalManager.onApprovalCardsRemoved(removed, "message deleted")
+        // Defensive: passing the historical card id directly must not cancel the newer parked run.
+        container.approvalManager.onApprovalCardsRemoved(listOf(firstApprovalId), "message deleted")
+
+        assertEquals(RunStatus.PARKED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(ApprovalStatus.PENDING, container.approvalStore.get(secondApprovalId)!!.status)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.checkpointForApproval(secondApprovalId)!!.status,
+        )
+
+        val secondAnswer = runBlocking {
+            container.approvalManager.answerAndResume(secondApprovalId, "Yes")
+        }
+        assertTrue(secondAnswer is ApprovalResult.Enqueued)
+        val resumedSecond = runBlocking {
+            container.approvalManager.resumeAnswered(secondApprovalId)
+        }
+        assertTrue(resumedSecond is ApprovalResult.Completed)
+        assertEquals(
+            "Finished after the second approval.",
+            (resumedSecond as ApprovalResult.Completed).answer,
+        )
+        assertEquals(RunStatus.SUCCEEDED, container.scheduleStore.latestRun(scheduleId)!!.status)
+    }
+
+    @Test
+    fun `failed schedule update keeps parked run approval checkpoint and notification`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val before = container.scheduleStore.get(scheduleId)!!
+        scheduleScheduler.onReplace = { candidate ->
+            if (candidate.revision == before.revision + 1) {
+                throw IllegalStateException("scheduler unavailable")
+            }
+        }
+        val update = container.foregroundScheduleTools().single { it.name == "schedule_update" }
+
+        val result = runBlocking {
+            update.execute(
+                JSONObject().put("id", scheduleId).put("cron", "0 10 * * *"),
+                RunContext(PageCache(), {}, RunInfo(chatId = chatId)),
+            )
+        }
+
+        assertFalse(result.ok)
+        assertTrue(result.toString().contains("scheduler unavailable"))
+        assertEquals(before, container.scheduleStore.get(scheduleId))
+        assertEquals(RunStatus.PARKED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(ApprovalStatus.PENDING, container.approvalStore.get(approvalId)!!.status)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+    }
+
+    @Test
     fun `pausing a schedule cancels its parked approval card notification and run`() {
         val (scheduleId, approvalId) = parkScheduleRun()
         assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
@@ -296,6 +390,26 @@ class ApprovalBackgroundTest {
         assertNull(container.approvalStore.get(approvalId))
         assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
         assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `deleting thread through ChatStore cancels parked run notification and notifies events`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+        val seen = mutableListOf<Long>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        scope.launch { container.chatEvents.changed.collect { seen += it } }
+        try {
+            container.chatStore.deleteThread(chatId)
+        } finally {
+            scope.cancel()
+        }
+
+        assertNull(container.chatStore.thread(chatId))
+        assertNull(container.approvalStore.get(approvalId))
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+        assertTrue(chatId in seen)
     }
 
     @Test

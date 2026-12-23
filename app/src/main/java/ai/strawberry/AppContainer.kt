@@ -79,6 +79,8 @@ class AppContainer(
     val zone: ZoneId = zone
 
     init {
+        chatStore.onBeforeThreadDelete = { threadId -> approvalManager.cancelThreadWork(threadId) }
+        chatStore.onThreadDeleted = { threadId -> chatEvents.notifyChanged(threadId) }
         scheduleStore.recoverInterruptedRuns(clock.millis())
         runCatching { approvalManager.expireOverdue() }
     }

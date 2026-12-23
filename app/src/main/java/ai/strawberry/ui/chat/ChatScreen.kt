@@ -123,24 +123,32 @@ fun ChatScreen(
     var following by remember { mutableStateOf(true) }
     var autoScrolling by remember { mutableStateOf(false) }
 
-    // Opening or starting a fresh chat resets the composer and lands on the newest content,
-    // or on the approval a notification tap pointed at.
-    LaunchedEffect(state.chatId, state.focusedApprovalId) {
+    // Switching or starting a chat resets the composer and lands on the newest content.
+    // A notification-opened chat leaves scrolling to the approval focus effect below.
+    LaunchedEffect(state.chatId) {
         composerText = ""
         attachment = null
         pendingDelete = null
         visionPrompt = null
         following = true
-        if (endIndex < 0) return@LaunchedEffect
+        if (focusedRowIndex >= 0 || endIndex < 0) return@LaunchedEffect
         autoScrolling = true
         try {
-            if (focusedRowIndex >= 0) {
-                listState.scrollToItem(focusedRowIndex)
-                following = false
-            } else {
-                listState.scrollToItem(endIndex)
-                listState.scrollToNewestEnd()
-            }
+            listState.scrollToItem(endIndex)
+            listState.scrollToNewestEnd()
+        } finally {
+            autoScrolling = false
+        }
+    }
+
+    // Approval notification taps scroll to their card without touching the composer draft,
+    // and every tap (including the same card again) has a fresh request token.
+    LaunchedEffect(state.chatId, state.focusedApprovalId, state.approvalFocusRequest) {
+        if (state.focusedApprovalId == null || focusedRowIndex < 0) return@LaunchedEffect
+        following = false
+        autoScrolling = true
+        try {
+            listState.scrollToItem(focusedRowIndex)
         } finally {
             autoScrolling = false
         }
@@ -175,9 +183,10 @@ fun ChatScreen(
     }
 
     fun commitSend(prompt: String) {
-        vm.send(prompt, listOfNotNull(attachment))
-        composerText = ""
-        attachment = null
+        if (vm.send(prompt, listOfNotNull(attachment))) {
+            composerText = ""
+            attachment = null
+        }
     }
 
     fun requestSend() {

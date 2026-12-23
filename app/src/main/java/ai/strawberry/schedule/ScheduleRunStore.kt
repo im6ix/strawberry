@@ -85,15 +85,28 @@ internal class ScheduleRunStore(
             }
             db.update("schedule_runs", runValues, "id = ?", arrayOf(runId.toString()))
 
-            // Only a verified observation replaces the persisted baseline.
+            // Only a verified observation replaces the persisted baseline, and only when no
+            // newer occurrence has already recorded an observation under the same schedule.
             if (observation.status == ObservationStatus.VERIFIED) {
-                val scheduleValues = ContentValues().apply { putBaseline(observation) }
-                db.update(
-                    "schedules",
-                    scheduleValues,
-                    "id = ? AND revision = ?",
-                    arrayOf(scheduleId.toString(), runRevision.toString()),
-                )
+                val hasNewerObservation = db.query(
+                    "schedule_runs",
+                    arrayOf("id"),
+                    "schedule_id = ? AND id > ? AND observation_status IS NOT NULL",
+                    arrayOf(scheduleId.toString(), runId.toString()),
+                    null,
+                    null,
+                    null,
+                    "1",
+                ).use { it.moveToFirst() }
+                if (!hasNewerObservation) {
+                    val scheduleValues = ContentValues().apply { putBaseline(observation) }
+                    db.update(
+                        "schedules",
+                        scheduleValues,
+                        "id = ? AND revision = ?",
+                        arrayOf(scheduleId.toString(), runRevision.toString()),
+                    )
+                }
             }
             db.setTransactionSuccessful()
             return true

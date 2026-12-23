@@ -114,14 +114,21 @@ class ApprovalManager(
         }
     }
 
-    /** Deletes a thread after cancelling its approvals, notifications, and parked schedule runs. */
-    fun deleteThread(threadId: Long) {
+    /** Cancels notifications and parked schedule runs tied to a thread before its rows go away. */
+    internal fun cancelThreadWork(threadId: Long) {
         val now = clock.millis()
         approvals.forThread(threadId).forEach { approval ->
             notifier.cancelApproval(approval.id)
             cleanupBackgroundCheckpoint(approval.id, "thread deleted", now)
         }
+    }
+
+    /** Deletes a thread after cancelling its approvals, notifications, and parked schedule runs. */
+    fun deleteThread(threadId: Long) {
+        val wiredToStore = chatStore.onBeforeThreadDelete != null
+        if (!wiredToStore) cancelThreadWork(threadId)
         chatStore.deleteThread(threadId)
+        if (!wiredToStore) chatEvents.notifyChanged(threadId)
     }
 
     /** Cancels pending/unresumed parked approvals and runs belonging to a changed schedule. */
@@ -155,6 +162,7 @@ class ApprovalManager(
         emit: (LoopEvent) -> Unit = {},
         runner: TurnChainRunner? = null,
         onStateChanged: () -> Unit = {},
+        beforeResume: suspend () -> Unit = {},
     ): ApprovalResult {
         expireOverdue()
         val now = clock.millis()
@@ -196,14 +204,17 @@ class ApprovalManager(
                 val resumeLocally = runner != null || presence.isForeground()
                 if (checkpoint.background != null) {
                     if (resumeLocally) {
+                        awaitBeforeResume(approval, beforeResume)
                         resumeBackground(approval, checkpoint, decision, emit)
                     } else {
                         scheduler.enqueueContinuation(approvalId)
                         ApprovalResult.Enqueued(approval)
                     }
                 } else if (runner != null) {
+                    awaitBeforeResume(approval, beforeResume)
                     resumeForegroundWithRunner(approval, runner, emit)
                 } else if (resumeLocally && localResume != null) {
+                    awaitBeforeResume(approval, beforeResume)
                     resumeForegroundLocally(approval, emit)
                 } else {
                     scheduler.enqueueContinuation(approvalId)
@@ -248,6 +259,21 @@ class ApprovalManager(
             resumeForegroundLocally(approval, emit)
         } else {
             ApprovalResult.Dropped(approval, "no runner is available")
+        }
+    }
+
+    private suspend fun awaitBeforeResume(
+        approval: Approval,
+        beforeResume: suspend () -> Unit,
+    ) {
+        try {
+            beforeResume()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
+                cleanupBackgroundCheckpoint(approval.id, "cancelled", clock.millis())
+            }
+            throw e
         }
     }
 
@@ -476,6 +502,9 @@ class ApprovalManager(
 
     private fun cleanupBackgroundCheckpoint(approvalId: Long, error: String, now: Long) {
         val stored = approvals.checkpointForApproval(approvalId) ?: return
+        // A resumed checkpoint is already history; its run may now be parked on a newer
+        // approval, so removing the old card must not cancel that run.
+        if (stored.status == CheckpointStatus.RESUMED) return
         val background = runCatching {
             JSONObject(stored.payload).optJSONObject("background")
         }.getOrNull() ?: return

@@ -33,6 +33,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -147,14 +148,18 @@ class ApprovalUiTest {
             vm.state.value.approvals.any { it.status == ApprovalStatus.PENDING }
         }
         compose.onNodeWithText("Which exam should I check?").assertExists()
+        val approvalId = approvals.forThread(thread.id).single().id
+        vm.open(thread.id, approvalId)
+        assertEquals(approvalId, vm.state.value.focusedApprovalId)
         compose.onNodeWithText("Math").performClick()
 
         compose.waitUntil(10_000) {
             vm.state.value.transcript.lastOrNull()?.content == "Checking Math now."
         }
-        val approval = approvals.forThread(thread.id).single()
+        val approval = approvals.get(approvalId)!!
         assertEquals(ApprovalStatus.ANSWERED, approval.status)
         assertEquals("Math", approval.answer)
+        assertNull(vm.state.value.focusedApprovalId)
         assertTrue(vm.state.value.transcript.last().role == "assistant")
     }
 
@@ -177,9 +182,12 @@ class ApprovalUiTest {
         vm.send("check my exams")
         runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
         val approval = approvals.forThread(thread.id).single()
+        vm.open(thread.id, approval.id)
+        assertEquals(approval.id, vm.state.value.focusedApprovalId)
 
         vm.deleteMessage(thread.id, 1)
 
+        assertNull(vm.state.value.focusedApprovalId)
         assertEquals(ApprovalStatus.CANCELLED, approvals.get(approval.id)!!.status)
         assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
         assertEquals(listOf("user"), store.messages(thread.id).map { it.role })

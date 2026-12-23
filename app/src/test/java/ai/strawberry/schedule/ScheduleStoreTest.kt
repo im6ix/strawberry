@@ -124,6 +124,44 @@ class ScheduleStoreTest {
     }
 
     @Test
+    fun `older parked run observation cannot replace newer same-revision baseline`() {
+        val store = ScheduleStore(app)
+        val baseline = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz 1", checkedAt = 100)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.MONITOR, "model-a", 200, baseline, now = 100,
+        )
+        val oldRun = store.startRun(s.id, s.revision, 200, now = 200)
+        store.finishRun(oldRun.id, RunStatus.PARKED, now = 250)
+        val newRun = store.startRun(s.id, s.revision, 600, now = 600)
+        val newer = Observation(ObservationStatus.VERIFIED, "https://u.example", "q2", "Quiz 2", checkedAt = 620)
+        assertTrue(store.recordObservation(newRun.id, s.id, newer, now = 620))
+        store.finishRun(newRun.id, RunStatus.SUCCEEDED, now = 630)
+
+        val older = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1-old", "Quiz 1 old", checkedAt = 800)
+        assertTrue(store.recordObservation(oldRun.id, s.id, older, now = 800))
+
+        assertEquals(older, store.getRun(oldRun.id)!!.observation)
+        assertEquals(newer, store.getRun(newRun.id)!!.observation)
+        assertEquals(newer, store.get(s.id)!!.baseline)
+    }
+
+    @Test
+    fun `latest parked run can still record observation and baseline`() {
+        val store = ScheduleStore(app)
+        val s = store.create(
+            1, "Uni", "Check uni", ScheduleKind.RECURRING, "0 9 * * *", null,
+            "UTC", ScheduleMode.MONITOR, "model-a", 200, null, now = 100,
+        )
+        val run = store.startRun(s.id, s.revision, 200, now = 200)
+        store.finishRun(run.id, RunStatus.PARKED, now = 250)
+        val obs = Observation(ObservationStatus.VERIFIED, "https://u.example", "q1", "Quiz 1", checkedAt = 300)
+        assertTrue(store.recordObservation(run.id, s.id, obs, now = 300))
+        assertEquals(obs, store.getRun(run.id)!!.observation)
+        assertEquals(obs, store.get(s.id)!!.baseline)
+    }
+
+    @Test
     fun `clearAll removes schedules and runs`() {
         val store = ScheduleStore(app)
         val s = store.create(

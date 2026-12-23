@@ -35,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -96,6 +97,152 @@ class ChatViewModelApprovalTest {
     @After
     fun tearDown() {
         scope.cancel()
+    }
+
+    private class TwoStageModel : ChatModel {
+        private val scripted = ScriptedModel()
+        var calls = 0
+        val activeEntered = CompletableDeferred<Unit>()
+        val activeRelease = CompletableDeferred<Unit>()
+        val continuationEntered = CompletableDeferred<Unit>()
+        val continuationRelease = CompletableDeferred<Unit>()
+
+        fun enqueue(step: ScriptedModel.Step) = scripted.enqueue(step)
+
+        override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+            calls++
+            if (calls == 2) {
+                activeEntered.complete(Unit)
+                activeRelease.await()
+            } else if (calls == 3) {
+                onEvent(StreamEvent.TextDelta("Checking"))
+                continuationEntered.complete(Unit)
+                continuationRelease.await()
+            }
+            return scripted.streamChat(req, onEvent)
+        }
+    }
+
+    private fun approvalViewModel(model: ChatModel, threadId: Long): ChatViewModel {
+        val app = RuntimeEnvironment.getApplication()
+        val runnerFactory: () -> TurnChainRunner = {
+            TurnChainRunner(
+                store = store,
+                agents = agents,
+                client = model,
+                defaultModel = { "model-a" },
+                approvalStore = approvals,
+                approvalTtlMillis = { 24L * 60L * 60L * 1000L },
+                clock = clock,
+                zone = ZoneOffset.UTC,
+            )
+        }
+        val manager = ApprovalManager(
+            approvals = approvals,
+            agents = agents,
+            chatStore = store,
+            scheduleStore = null,
+            notifier = ScheduleNotifier(app, AppPresence()),
+            presence = AppPresence(),
+            chatEvents = ChatEvents(),
+            scheduler = FakeScheduler(),
+            clock = clock,
+            localResume = { id, emit -> runnerFactory().resumeApproval(id, emit) },
+        )
+        val vm = ChatViewModel(
+            store = store,
+            newRunner = { throw AssertionError("legacy runner must not be used") },
+            assist = NoAssist(),
+            scope = scope,
+            defaultModel = { "model-a" },
+            agents = agents,
+            newTurnChain = { runnerFactory() },
+            approvalStore = approvals,
+            approvalManager = manager,
+        )
+        vm.open(threadId)
+        return vm
+    }
+
+    @Test
+    fun `queued continuation becomes the visible running run and rejects sends`() {
+        val agent = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.mainThread(agent.id)
+        val model = TwoStageModel()
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Which exam?")
+                    .put("options", JSONArray().put("Math")),
+                id = "call_ask",
+            ),
+        )
+        model.enqueue(ScriptedModel.Step.Answer("Second done."))
+        model.enqueue(ScriptedModel.Step.Answer("Math checked."))
+        val vm = approvalViewModel(model, thread.id)
+
+        vm.send("check my exams")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        val approval = approvals.forThread(thread.id).single()
+
+        vm.send("run something else")
+        runBlocking { withTimeout(5_000) { model.activeEntered.await() } }
+        vm.answerApproval(approval.id, "Math")
+        model.activeRelease.complete(Unit)
+        runBlocking { withTimeout(5_000) { model.continuationEntered.await() } }
+
+        assertTrue(vm.state.value.isRunning)
+        assertEquals("Checking", vm.state.value.answer)
+        val count = store.messages(thread.id).size
+        assertFalse(vm.send("should wait"))
+        assertEquals(count, store.messages(thread.id).size)
+
+        model.continuationRelease.complete(Unit)
+        val done = runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        assertEquals("Math checked.", done.answer)
+        assertEquals("Math checked.", store.messages(thread.id).last().content)
+    }
+
+    @Test
+    fun `editMessage stops a continuation queued behind an active chain`() {
+        val agent = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.mainThread(agent.id)
+        val model = TwoStageModel()
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Which exam?")
+                    .put("options", JSONArray().put("Math")),
+                id = "call_ask",
+            ),
+        )
+        model.enqueue(ScriptedModel.Step.Answer("Second done."))
+        model.enqueue(ScriptedModel.Step.Answer("Math checked."))
+        val vm = approvalViewModel(model, thread.id)
+
+        vm.send("check my exams")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        val approval = approvals.forThread(thread.id).single()
+        vm.send("run something else")
+        runBlocking { withTimeout(5_000) { model.activeEntered.await() } }
+        vm.answerApproval(approval.id, "Math")
+        assertEquals(ApprovalStatus.ANSWERED, approvals.get(approval.id)!!.status)
+
+        vm.editMessage(0)
+
+        runBlocking {
+            withTimeout(5_000) {
+                while (approvals.checkpointForApproval(approval.id)!!.status != CheckpointStatus.CANCELLED) {
+                    delay(10)
+                }
+                delay(50)
+            }
+        }
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
+        assertEquals(2, model.calls)
+        assertTrue(store.messages(thread.id).none { it.role == "assistant" })
     }
 
     @Test

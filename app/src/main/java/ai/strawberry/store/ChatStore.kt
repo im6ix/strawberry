@@ -15,6 +15,12 @@ open class ChatStore(context: android.content.Context) {
     val readableDatabase: SQLiteDatabase get() = helper.readableDatabase
     val writableDatabase: SQLiteDatabase get() = helper.writableDatabase
 
+    /** Runs before a thread's approval/checkpoint rows are deleted, while they can still be read. */
+    internal var onBeforeThreadDelete: ((Long) -> Unit)? = null
+
+    /** Runs after a thread and its rows are deleted so the UI can refresh. */
+    internal var onThreadDeleted: ((Long) -> Unit)? = null
+
     fun close() = helper.close()
 
     fun strawberryAgentId(): Long =
@@ -328,6 +334,7 @@ open class ChatStore(context: android.content.Context) {
     }
 
     fun deleteThread(threadId: Long) {
+        onBeforeThreadDelete?.invoke(threadId)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -341,6 +348,7 @@ open class ChatStore(context: android.content.Context) {
         } finally {
             db.endTransaction()
         }
+        onThreadDeleted?.invoke(threadId)
     }
 
     fun threadsForAgent(agentId: Long): List<AgentThread> =
@@ -459,6 +467,14 @@ open class ChatStore(context: android.content.Context) {
         }.distinct()
         if (approvalIds.isEmpty()) return emptyList()
 
+        val pendingApprovalIds = approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT id FROM approvals WHERE status = ? AND id IN ($placeholders)",
+                arrayOf(ApprovalStatus.PENDING.db()) + args,
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        }.distinct()
         val activeCheckpointIds = approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
             val args = chunk.map { it.toString() }.toTypedArray()
             val placeholders = chunk.joinToString(",") { "?" }
@@ -501,7 +517,7 @@ open class ChatStore(context: android.content.Context) {
                 arrayOf(ApprovalStatus.PENDING.db()) + args,
             )
         }
-        return approvalIds
+        return (activeCheckpointIds + pendingApprovalIds).distinct()
     }
 
     /** Direct threads derive their title from their first user message unless the title was explicitly set. */
