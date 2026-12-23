@@ -74,6 +74,7 @@ data class ChatUiState(
     val answer: String = "",
     val transcript: List<StoredMessage> = emptyList(),
     val modelId: String = ModelCatalog.defaultId,
+    val memberModelIds: List<String> = emptyList(),
     val chatId: Long? = null,
     /** Monotonic start time of the active run; 0 when idle. Keeps the feed timer across navigation. */
     val runStartedAt: Long = 0L,
@@ -113,6 +114,9 @@ class ChatViewModel(
 
     private var job: Job? = null
 
+    /** Model chosen for an agent that has not been created yet (the first-message flow). */
+    private var pendingModelOverride: String? = null
+
     // Read on OkHttp's dispatcher thread from the stream callback; written on main.
     @Volatile private var chatId: Long? = null
 
@@ -136,6 +140,7 @@ class ChatViewModel(
         if (!store.chatExists(chatId)) {
             if (this.chatId == chatId) {
                 this.chatId = null
+                pendingModelOverride = null
                 _state.update {
                     it.copy(
                         chatId = null,
@@ -151,17 +156,21 @@ class ChatViewModel(
                         threadTitle = "",
                         isGroup = false,
                         groupMemberNames = emptyList(),
+                        memberModelIds = emptyList(),
                     )
                 }
             }
             return
         }
         val meta = metadataFor(store.thread(chatId))
+        pendingModelOverride = null
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
             _state.update {
                 it.copy(
                     transcript = store.messages(chatId),
+                    modelId = meta.modelId,
+                    memberModelIds = meta.memberModelIds,
                     speakerNames = meta.speakerNames,
                 )
             }
@@ -183,6 +192,8 @@ class ChatViewModel(
                 threadTitle = meta.threadTitle,
                 isGroup = meta.isGroup,
                 groupMemberNames = meta.groupMemberNames,
+                modelId = meta.modelId,
+                memberModelIds = meta.memberModelIds,
                 speakerNames = meta.speakerNames,
             )
         }
@@ -202,6 +213,8 @@ class ChatViewModel(
                 threadTitle = meta.threadTitle,
                 isGroup = meta.isGroup,
                 groupMemberNames = meta.groupMemberNames,
+                modelId = meta.modelId,
+                memberModelIds = meta.memberModelIds,
                 speakerNames = meta.speakerNames,
             )
         }
@@ -210,6 +223,7 @@ class ChatViewModel(
     /** Starts a fresh chat from the stored default model without touching a run already in flight. */
     fun newChat() {
         chatId = null
+        pendingModelOverride = null
         _state.update {
             it.copy(
                 chatId = null,
@@ -218,6 +232,7 @@ class ChatViewModel(
                 feed = emptyList(),
                 interactUrl = null,
                 modelId = defaultModel(),
+                memberModelIds = emptyList(),
                 pendingNewAgent = false,
                 agentId = null,
                 agentName = "",
@@ -233,6 +248,7 @@ class ChatViewModel(
     /** Prepares a fresh composer whose first message creates a new agent and its main thread. */
     fun startNewAgent() {
         chatId = null
+        pendingModelOverride = null
         _state.update {
             it.copy(
                 chatId = null,
@@ -241,6 +257,7 @@ class ChatViewModel(
                 feed = emptyList(),
                 interactUrl = null,
                 modelId = defaultModel(),
+                memberModelIds = emptyList(),
                 pendingNewAgent = true,
                 agentId = null,
                 agentName = "",
@@ -275,7 +292,29 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * The composer's model picker edits the speaking agent's model override. For a new agent it
+     * is applied at creation; group chats have no single model, so the picker is not shown there.
+     */
     fun setModel(id: String) {
+        val agentStore = agents
+        if (agentStore == null) {
+            _state.update { it.copy(modelId = id) }
+            return
+        }
+        val current = _state.value
+        if (current.pendingNewAgent) {
+            pendingModelOverride = id
+            _state.update { it.copy(modelId = id) }
+            return
+        }
+        if (current.isGroup) return
+        val ownerId = current.agentId
+            ?: current.chatId?.let { store.thread(it) }
+                ?.takeIf { it.kind == ThreadKind.DIRECT }
+                ?.ownerAgentId
+        val owner = ownerId?.let { agentStore.get(it) } ?: agentStore.strawberry()
+        agentStore.update(owner.copy(modelId = id))
         _state.update { it.copy(modelId = id) }
     }
 
@@ -284,10 +323,12 @@ class ChatViewModel(
         stop()
         runGeneration++
         chatId = null
+        pendingModelOverride = null
         store.clearAll()
         _state.update {
             ChatUiState(
                 modelId = it.modelId,
+                memberModelIds = emptyList(),
                 speakerNames = metadataFor(null).speakerNames,
             )
         }
@@ -430,8 +471,9 @@ class ChatViewModel(
                         instructions = derived.instructions,
                         avatarEmoji = derived.avatarEmoji,
                         avatarColor = derived.avatarColor,
-                        modelId = derived.modelId,
+                        modelId = pendingModelOverride ?: derived.modelId,
                     )
+                    pendingModelOverride = null
                     val main = store.createMainThread(created.id)
                     targetChat = main.id
                     if (generation == runGeneration) {
@@ -448,6 +490,8 @@ class ChatViewModel(
                                 threadTitle = meta.threadTitle,
                                 isGroup = false,
                                 groupMemberNames = emptyList(),
+                                modelId = meta.modelId,
+                                memberModelIds = meta.memberModelIds,
                                 speakerNames = meta.speakerNames,
                                 transcript = emptyList(),
                             )
@@ -475,13 +519,15 @@ class ChatViewModel(
                                 threadTitle = meta.threadTitle,
                                 isGroup = meta.isGroup,
                                 groupMemberNames = meta.groupMemberNames,
+                                modelId = meta.modelId,
+                                memberModelIds = meta.memberModelIds,
                                 speakerNames = meta.speakerNames,
                             )
                         }
                     }
                 }
 
-                val chat = targetChat ?: return@launch
+                val chat = targetChat
                 store.saveMessage(chat, "user", prompt, first?.path, first?.mime)
                 if (generation == runGeneration) {
                     _state.update {
@@ -525,6 +571,8 @@ class ChatViewModel(
                                 threadTitle = meta.threadTitle,
                                 isGroup = meta.isGroup,
                                 groupMemberNames = meta.groupMemberNames,
+                                modelId = meta.modelId,
+                                memberModelIds = meta.memberModelIds,
                             )
                         } else {
                             current.copy(isRunning = false, runStartedAt = 0L)
@@ -652,22 +700,30 @@ class ChatViewModel(
         val threadTitle: String = "",
         val isGroup: Boolean = false,
         val groupMemberNames: List<String> = emptyList(),
+        val modelId: String = "",
+        val memberModelIds: List<String> = emptyList(),
         val speakerNames: Map<Long, String> = emptyMap(),
     )
+
+    private fun effectiveModel(agent: Agent): String =
+        agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel()
 
     private fun metadataFor(thread: AgentThread?): ThreadMeta {
         val all = agents?.list().orEmpty()
         val speakerNames = all.associate { it.id to it.name }
-        if (thread == null) return ThreadMeta(speakerNames = speakerNames)
+        if (thread == null) return ThreadMeta(modelId = defaultModel(), speakerNames = speakerNames)
         if (thread.kind == ThreadKind.GROUP) {
             val members = store.members(thread.id).mapNotNull { id -> all.firstOrNull { it.id == id } }
             val names = members.map { it.name }.ifEmpty {
                 store.members(thread.id).map { "Agent $it" }
             }
+            val memberModels = members.map(::effectiveModel).ifEmpty { listOf(defaultModel()) }
             return ThreadMeta(
                 threadTitle = thread.title,
                 isGroup = true,
                 groupMemberNames = names,
+                modelId = defaultModel(),
+                memberModelIds = memberModels,
                 speakerNames = speakerNames,
             )
         }
@@ -680,6 +736,7 @@ class ChatViewModel(
             agentColor = owner?.avatarColor.orEmpty(),
             threadTitle = thread.title,
             isGroup = false,
+            modelId = owner?.let(::effectiveModel) ?: defaultModel(),
             speakerNames = speakerNames,
         )
     }

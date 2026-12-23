@@ -172,6 +172,34 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `deleting the first user message re-derives a direct thread title`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "first question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.saveMessage(chat, "user", "second question")
+        assertEquals("first question", store.summaries().single { it.id == chat }.title)
+
+        store.deleteMessageAt(chat, 0)
+
+        assertEquals("second question", store.summaries().single { it.id == chat }.title)
+    }
+
+    @Test
+    fun `editing from the first message re-derives the title after the replacement is saved`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "old prompt")
+        store.saveMessage(chat, "assistant", "old answer")
+
+        store.deleteFromAt(chat, 0)
+        assertEquals("", store.summaries().single { it.id == chat }.title)
+
+        store.saveMessage(chat, "user", "new prompt")
+        assertEquals("new prompt", store.summaries().single { it.id == chat }.title)
+    }
+
+    @Test
     fun `deleteFromAt with an out-of-range index changes nothing`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()

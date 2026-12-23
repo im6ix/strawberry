@@ -52,6 +52,7 @@ internal fun Composer(
     onRemoveAttachment: () -> Unit,
     modelId: String,
     onModel: (String) -> Unit,
+    showModelPicker: Boolean = true,
     isRunning: Boolean,
     canSend: Boolean,
     onSend: () -> Unit,
@@ -147,8 +148,12 @@ internal fun Composer(
         ) {
             AttachButton(enabled = attachment == null, onClick = onAttach)
             Spacer(Modifier.width(10.dp))
-            Box(Modifier.weight(1f, fill = false)) {
-                ModelPicker(modelId = modelId, onModel = onModel)
+            if (showModelPicker) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    ModelPicker(modelId = modelId, onModel = onModel)
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.width(10.dp))
             SendStop(

@@ -335,7 +335,37 @@ open class ChatStore(context: android.content.Context) {
     ): Long = saveAgentMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
 
     fun deleteMessage(id: Long) {
+        val threadId = readableDatabase.rawQuery(
+            "SELECT thread_id FROM messages WHERE id = ? LIMIT 1",
+            arrayOf(id.toString()),
+        ).use { if (it.moveToFirst()) it.getLong(0) else null }
         writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
+        threadId?.let(::refreshDerivedTitle)
+    }
+
+    /** Direct threads (except Strawberry's main thread) derive their title from their first user message. */
+    private fun refreshDerivedTitle(threadId: Long) {
+        val db = writableDatabase
+        val thread = db.rawQuery(
+            "SELECT t.kind, t.is_main, a.is_supervisor FROM threads t " +
+                "LEFT JOIN agents a ON a.id = t.owner_agent_id WHERE t.id = ? LIMIT 1",
+            arrayOf(threadId.toString()),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return
+            Triple(cursor.getString(0), cursor.getInt(1) != 0, !cursor.isNull(2) && cursor.getInt(2) != 0)
+        }
+        val (kind, isMain, isSupervisor) = thread
+        if (kind != ThreadKind.DIRECT.db() || (isMain && isSupervisor)) return
+        val title = db.rawQuery(
+            "SELECT content FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1",
+            arrayOf(threadId.toString()),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0).orEmpty().trim() else "" }
+        db.update(
+            "threads",
+            ContentValues().apply { put("title", title) },
+            "id = ?",
+            arrayOf(threadId.toString()),
+        )
     }
 
     private fun rowIdAt(threadId: Long, index: Int): Long? = readableDatabase.rawQuery(
@@ -347,6 +377,7 @@ open class ChatStore(context: android.content.Context) {
     fun deleteMessageAt(threadId: Long, index: Int) {
         val id = rowIdAt(threadId, index) ?: return
         writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
+        refreshDerivedTitle(threadId)
     }
 
     fun messages(threadId: Long): List<StoredMessage> {
@@ -463,7 +494,7 @@ open class ChatStore(context: android.content.Context) {
                         agentColor = if (cursor.isNull(9)) null else cursor.getString(9),
                     )
                 }
-                val acc = current ?: continue
+                val acc = current
                 if (cursor.isNull(10)) continue
                 acc.hasMessage = true
                 val role = cursor.getString(10)
@@ -488,6 +519,7 @@ open class ChatStore(context: android.content.Context) {
             "thread_id = ? AND id >= ?",
             arrayOf(threadId.toString(), id.toString()),
         )
+        refreshDerivedTitle(threadId)
     }
 
     fun clearAll() {

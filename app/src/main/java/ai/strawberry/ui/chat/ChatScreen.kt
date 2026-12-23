@@ -69,9 +69,19 @@ internal fun needsVisionWarning(
     attachment: StoredAttachment?,
     transcript: List<StoredMessage>,
     modelId: String,
+): Boolean = needsVisionWarning(attachment, transcript, listOf(modelId))
+
+/**
+ * Same warning when a turn may use more than one model (a group runs its members under their own
+ * model overrides), so any text-only model in the turn is worth flagging.
+ */
+internal fun needsVisionWarning(
+    attachment: StoredAttachment?,
+    transcript: List<StoredMessage>,
+    modelIds: Collection<String>,
 ): Boolean =
     (attachment != null || transcript.any { it.role == "user" && it.attachmentPath != null }) &&
-        !ModelCatalog.visionSupported(modelId)
+        modelIds.any { !ModelCatalog.visionSupported(it) }
 
 /**
  * The conversation: stored transcript, typing animation while a run is active, compact stage
@@ -162,7 +172,8 @@ fun ChatScreen(
         if (state.isRunning) return
         val prompt = composerText.trim()
         if (prompt.isEmpty()) return
-        if (needsVisionWarning(attachment, state.transcript, state.modelId)) {
+        val visionModelIds = if (state.isGroup) state.memberModelIds else listOf(state.modelId)
+        if (needsVisionWarning(attachment, state.transcript, visionModelIds)) {
             visionPrompt = prompt
         } else {
             commitSend(prompt)
@@ -314,6 +325,7 @@ fun ChatScreen(
             onRemoveAttachment = { attachment = null },
             modelId = state.modelId,
             onModel = vm::setModel,
+            showModelPicker = !state.isGroup,
             isRunning = state.isRunning,
             canSend = composerText.isNotBlank(),
             onSend = ::requestSend,

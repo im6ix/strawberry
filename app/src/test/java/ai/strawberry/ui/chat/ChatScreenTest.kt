@@ -535,6 +535,14 @@ class ChatScreenTest {
                 "deepseek-v4-flash",
             ),
         )
+        assertTrue(
+            needsVisionWarning(
+                null,
+                stored,
+                listOf("gpt-5.6-luna", "deepseek-v4-flash"),
+            ),
+        )
+        assertFalse(needsVisionWarning(null, stored, listOf("gpt-5.6-luna")))
     }
 
     @Test

@@ -249,6 +249,79 @@ class ChatViewModelPhase1Test {
     }
 
     @Test
+    fun `composer model selection persists to direct agent and is used by turn chain`() {
+        val model = ScriptedModel(ScriptedModel.Step.Answer("Hello at the new model."))
+        val vm = viewModel(model)
+        val strawberry = agents.strawberry()
+        val main = store.mainThread(strawberry.id)
+
+        vm.open(main.id)
+        assertEquals("model-a", vm.state.value.modelId)
+        vm.setModel("model-b")
+
+        assertEquals("model-b", vm.state.value.modelId)
+        assertEquals("model-b", agents.strawberry().modelId)
+
+        vm.send("hi")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        assertEquals("model-b", model.requests.single().model)
+
+        vm.newDirectThreadForCurrentAgent()
+        assertEquals("model-b", vm.state.value.modelId)
+    }
+
+    @Test
+    fun `stored agent model override drives state and the request model`() {
+        val calendar = agents.create("Calendar", "Events.", "Track events.", modelId = "model-b")
+        val main = store.mainThread(calendar.id)
+        val model = ScriptedModel(ScriptedModel.Step.Answer("Done."))
+        val vm = viewModel(model)
+
+        vm.open(main.id)
+        assertEquals("model-b", vm.state.value.modelId)
+
+        vm.send("check my calendar")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        assertEquals("model-b", model.requests.single().model)
+    }
+
+    @Test
+    fun `new agent creation honors the model selected before the first message`() {
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer(
+                """{"name":"University","description":"Checks the portal.","instructions":"Check daily.","avatarEmoji":"🎓","avatarColor":"#123456"}""",
+            ),
+            ScriptedModel.Step.Answer("Checking now."),
+        )
+        val vm = viewModel(model)
+
+        vm.startNewAgent()
+        vm.setModel("model-b")
+        vm.send("check my uni portal daily")
+        val state = runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+
+        val created = agents.findByName("University")!!
+        assertEquals("model-b", created.modelId)
+        assertEquals("model-b", state.modelId)
+        assertEquals("model-b", model.requests[1].model)
+    }
+
+    @Test
+    fun `group chat exposes member models and ignores a single model selection`() {
+        val a = agents.create("Alpha", "First.", "First job.", modelId = "model-a")
+        val b = agents.create("Beta", "Second.", "Second job.", modelId = "model-b")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val vm = viewModel(ScriptedModel())
+
+        vm.open(group.id)
+        assertEquals(listOf("model-a", "model-b"), vm.state.value.memberModelIds)
+
+        vm.setModel("model-c")
+        assertEquals("model-a", agents.get(a.id)!!.modelId)
+        assertEquals("model-b", agents.get(b.id)!!.modelId)
+    }
+
+    @Test
     fun `stop cancels the active turn chain and saves no assistant answer`() {
         val started = CompletableDeferred<Unit>()
         val blocking = object : ChatModel {

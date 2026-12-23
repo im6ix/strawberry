@@ -1,6 +1,8 @@
 package ai.strawberry.ui.home
 
 import ai.strawberry.assist.AssistRequest
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.chat.AssistSession
@@ -15,6 +17,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +46,7 @@ class Phase1UiTest {
     @After
     fun tearDown() {
         scope.cancel()
+        ModelCatalog.clear()
     }
 
     private class NoAssist : AssistSession {
@@ -118,9 +123,50 @@ class Phase1UiTest {
 
         compose.onNodeWithText("Semester").assertIsDisplayed()
         compose.onNodeWithText("Group chat").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Model:", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Study").assertIsDisplayed()
         compose.onNodeWithText("Calendar").assertIsDisplayed()
         compose.onNodeWithText("Quiz on Friday.").assertIsDisplayed()
         compose.onNodeWithText("Exam next week.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `chat vision warning checks the direct agent model override`() {
+        ModelCatalog.update(
+            listOf(
+                ModelInfo("vision-model", "Vision Model", 128_000, true),
+                ModelInfo("text-only", "Text Only", 128_000, false),
+            ),
+        )
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        val agents = AgentStore(app)
+        val store = ChatStore(app)
+        val strawberry = agents.strawberry()
+        agents.update(strawberry.copy(modelId = "text-only"))
+        val main = store.mainThread(strawberry.id)
+        val image = File(app.filesDir, "agent-vision-${System.nanoTime()}.jpg")
+        image.writeBytes(byteArrayOf(1, 2, 3))
+        store.saveMessage(main.id, "user", "earlier photo", image.absolutePath, "image/jpeg")
+        val vm = ChatViewModel(
+            store = store,
+            newRunner = { throw AssertionError("not used") },
+            assist = NoAssist(),
+            scope = scope,
+            defaultModel = { "vision-model" },
+            agents = agents,
+        )
+        vm.open(main.id)
+        compose.setContent {
+            StrawberryTheme {
+                ChatScreen(vm = vm, onBack = {}, onNewChat = {}, onAssist = {})
+            }
+        }
+
+        assertEquals("text-only", vm.state.value.modelId)
+        compose.onNodeWithContentDescription("Message").performTextInput("what is this?")
+        compose.onNodeWithContentDescription("Send").performClick()
+
+        compose.onNodeWithText("This model may not see images").assertIsDisplayed()
     }
 }
