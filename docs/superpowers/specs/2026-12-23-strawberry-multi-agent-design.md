@@ -42,7 +42,7 @@ Out of scope for this design/phase:
 
 ## Phased delivery
 
-Implementation is split into separate phase plans under `docs/superpowers/plans/`, built and reviewed one at a time; each phase builds on the previous one. Each phase has its own plan file and is not mixed with later phases.
+Implementation is split into separate phase plans under `docs/superpowers/plans/`, built and reviewed one at a time; each phase builds on the previous one. Each phase is implemented in its own git worktree/branch created from up-to-date `main`, passes a read-only audit against its plan, and is merged into `main` only after the audit passes. Each phase has its own plan file and is not mixed with later phases.
 
 1. **Core agents & subagents** — agent records, seeded Strawberry, direct threads, group chats, auto-router, mentions/delegation turn chains, team directory, limits, migration. No memory, compaction, approvals, spawning, schedules rework, or calendar.
 2. **Context & recall** — budgeted prompt assembly, rolling thread summaries/compaction, text recall tools (`search_history`, `list_threads`, `open_thread`).
