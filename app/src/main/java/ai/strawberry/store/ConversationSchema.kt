@@ -77,19 +77,7 @@ internal object ConversationSchema {
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_threads_owner ON threads(owner_agent_id)")
-        ensureFts(db)
-    }
-
-    /** Optional FTS index; search falls back to LIKE if FTS is unavailable. */
-    private fun ensureFts(db: SQLiteDatabase) {
-        try {
-            db.execSQL(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS recall_fts USING fts4(" +
-                    "doc_type, thread_id, ref_id, body)",
-            )
-        } catch (_: Exception) {
-            // Some SQLite builds omit FTS; recall still works via LIKE.
-        }
+        RecallIndex.ensure(db)
     }
 
     private fun threadsHaveSummaryColumns(db: SQLiteDatabase): Boolean =
@@ -107,24 +95,6 @@ internal object ConversationSchema {
         }
     }
 
-    private fun rebuildFts(db: SQLiteDatabase) {
-        if (!tableExists(db, "recall_fts")) return
-        try {
-            db.execSQL("DELETE FROM recall_fts")
-            db.execSQL(
-                "INSERT INTO recall_fts(doc_type, thread_id, ref_id, body) " +
-                    "SELECT 'message', thread_id, id, content FROM messages",
-            )
-            db.execSQL(
-                "INSERT INTO recall_fts(doc_type, thread_id, ref_id, body) " +
-                    "SELECT 'summary', id, id, summary FROM threads " +
-                    "WHERE summary IS NOT NULL AND trim(summary) != ''",
-            )
-        } catch (_: Exception) {
-            // Leave FTS unpopulated; search falls back to LIKE.
-        }
-    }
-
     /** Upgrades legacy chats plus older phase schemas (custom titles, summaries, FTS), self-healing tables. */
     private fun upgrade(db: SQLiteDatabase, oldVersion: Int) {
         if (oldVersion < 3) {
@@ -134,7 +104,7 @@ internal object ConversationSchema {
         }
         ensureTitleCustomColumn(db)
         if (!threadsHaveSummaryColumns(db)) ensureThreadSummaryColumns(db)
-        if (oldVersion < 5) rebuildFts(db)
+        if (oldVersion < 5) RecallIndex.rebuild(db)
     }
 
     private fun ensureTitleCustomColumn(db: SQLiteDatabase) {

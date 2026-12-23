@@ -11,13 +11,9 @@ import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewEngine
 import ai.strawberry.browse.WebViewResult
+import ai.strawberry.runSuspending
 import ai.strawberry.search.DdgSearcher
 import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -340,16 +336,4 @@ class ToolsTest {
         }
     }
 
-    private fun <T> runSuspending(block: suspend () -> T): T {
-        var outcome: Result<T>? = null
-        val done = CountDownLatch(1)
-        block.startCoroutine(
-            Continuation(EmptyCoroutineContext) { result ->
-                outcome = result
-                done.countDown()
-            },
-        )
-        assertTrue("tool did not finish", done.await(10, TimeUnit.SECONDS))
-        return outcome!!.getOrThrow()
-    }
 }

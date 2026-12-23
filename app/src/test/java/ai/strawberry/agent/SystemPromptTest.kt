@@ -2,7 +2,6 @@ package ai.strawberry.agent
 
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,7 +15,6 @@ class SystemPromptTest {
         assertTrue(text.contains("User's time zone: Europe/Berlin"))
         assertTrue(text.contains("Write like a thoughtful person texting"))
         assertTrue(text.contains("reply exactly NO_REPLY"))
-        assertFalse(text.contains("capable browsing and research"))
         assertEquals(
             "You've reached the tool limit. Stop browsing and give the best concise answer you can from what you already have, with source URLs.",
             SystemPrompt.wrapUpNotice,

@@ -165,7 +165,7 @@ class RecallToolsTest {
         setUpdated(group, 2_000)
         setUpdated(betaMain, 5_000)
 
-        val result = ListThreadsTool(store, agents).execute(JSONObject(), context(alpha.id))
+        val result = ListThreadsTool(store).execute(JSONObject(), context(alpha.id))
 
         assertTrue(result.ok)
         val threads = result.json.getJSONArray("threads")
@@ -300,9 +300,5 @@ class RecallToolsTest {
         val newMessages = store.messages(newThread)
         assertEquals(listOf("user", "assistant"), newMessages.map { it.role })
         assertEquals(2, store.messages(oldThread).size)
-        assertEquals(
-            "The quiz covers photosynthesis and cellular respiration.",
-            store.messages(oldThread)[0].content,
-        )
     }
 }

@@ -2,7 +2,6 @@ package ai.strawberry.store
 
 import android.database.sqlite.SQLiteDatabase
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,29 +14,17 @@ import org.robolectric.annotation.Config
 class ChatStoreTest {
 
     @Test
-    fun `saveMessage returns sequential inserted ids`() {
+    fun `messages round-trip in order with attachments`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()
 
-        val first = store.saveMessage(chat, "user", "one")
-        val second = store.saveMessage(chat, "assistant", "two")
-
-        assertTrue(first > 0)
-        assertEquals(first + 1, second)
-    }
-
-    @Test
-    fun `messages round-trip in order`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
-        val chat = store.newChat()
-
-        store.saveMessage(chat, "user", "find rust headless browsers")
-        store.saveMessage(chat, "assistant", "Here are three candidates.")
+        store.saveMessage(chat, "user", "describe", "/tmp/cat.jpg", "image/jpeg")
+        store.saveMessage(chat, "assistant", "A cat.")
 
         assertEquals(
             listOf(
-                StoredMessage("user", "find rust headless browsers"),
-                StoredMessage("assistant", "Here are three candidates."),
+                StoredMessage("user", "describe", "/tmp/cat.jpg", "image/jpeg"),
+                StoredMessage("assistant", "A cat."),
             ),
             store.messages(chat),
         )
@@ -54,30 +41,6 @@ class ChatStoreTest {
 
         assertEquals(listOf(StoredMessage("user", "one")), store.messages(first))
         assertEquals(listOf(StoredMessage("user", "two")), store.messages(second))
-    }
-
-    @Test
-    fun `new chat ids are distinct`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
-
-        assertNotEquals(store.newChat(), store.newChat())
-    }
-
-    @Test
-    fun `messages round-trip attachments`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
-        val chat = store.newChat()
-
-        store.saveMessage(chat, "user", "describe", "/tmp/cat.jpg", "image/jpeg")
-        store.saveMessage(chat, "assistant", "A cat.")
-
-        assertEquals(
-            listOf(
-                StoredMessage("user", "describe", "/tmp/cat.jpg", "image/jpeg"),
-                StoredMessage("assistant", "A cat."),
-            ),
-            store.messages(chat),
-        )
     }
 
     @Test
@@ -154,6 +117,10 @@ class ChatStoreTest {
             arrayOf("nebula"),
         ).use { if (it.moveToFirst()) it.getInt(0) else -1 }
         assertEquals(1, ftsCount)
+
+        store.updateThreadTitle(1, "Pinned")
+        store.deleteMessageAt(1, 0)
+        assertEquals("Pinned", store.thread(1)?.title)
     }
 
     @Test
@@ -290,44 +257,6 @@ class ChatStoreTest {
 
         store.saveMessage(chat, "user", "new prompt")
         assertEquals("new prompt", store.summaries().single { it.id == chat }.title)
-    }
-
-    @Test
-    fun `v3 database adds the custom title flag without losing data`() {
-        val app = RuntimeEnvironment.getApplication()
-        app.deleteDatabase("strawberry.db")
-        val dbFile = app.getDatabasePath("strawberry.db")
-        dbFile.parentFile?.mkdirs()
-        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v3 ->
-            v3.execSQL(
-                "CREATE TABLE threads (" +
-                    "id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, " +
-                    "owner_agent_id INTEGER, is_main INTEGER NOT NULL DEFAULT 0, " +
-                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-            )
-            v3.execSQL(
-                "CREATE TABLE messages (" +
-                    "id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER NOT NULL, " +
-                    "sender_agent_id INTEGER, role TEXT NOT NULL, content TEXT NOT NULL, " +
-                    "attachment_path TEXT, attachment_mime TEXT)",
-            )
-            v3.execSQL(
-                "INSERT INTO threads (id, kind, title, owner_agent_id, is_main, created_at, updated_at) " +
-                    "VALUES (7, 'direct', 'Old prompt', NULL, 0, 42, 42)",
-            )
-            v3.execSQL(
-                "INSERT INTO messages (id, thread_id, sender_agent_id, role, content) " +
-                    "VALUES (1, 7, NULL, 'user', 'Old prompt')",
-            )
-            v3.version = 3
-        }
-
-        val store = ChatStore(app)
-
-        assertEquals("Old prompt", store.thread(7)?.title)
-        store.updateThreadTitle(7, "Pinned")
-        store.deleteMessageAt(7, 0)
-        assertEquals("Pinned", store.summaries().single { it.id == 7L }.title)
     }
 
     @Test

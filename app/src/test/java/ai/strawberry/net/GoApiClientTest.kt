@@ -1,11 +1,8 @@
 package ai.strawberry.net
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import ai.strawberry.runSuspending
 import java.io.IOException
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -315,16 +312,4 @@ class GoApiClientTest {
         )
     }
 
-    private fun <T> runSuspending(block: suspend () -> T): T {
-        var outcome: Result<T>? = null
-        val done = CountDownLatch(1)
-        block.startCoroutine(
-            Continuation(EmptyCoroutineContext) { result ->
-                outcome = result
-                done.countDown()
-            },
-        )
-        assertTrue("streamChat did not finish", done.await(10, TimeUnit.SECONDS))
-        return outcome!!.getOrThrow()
-    }
 }

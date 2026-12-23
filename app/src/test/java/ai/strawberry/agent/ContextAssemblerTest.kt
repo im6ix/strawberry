@@ -38,17 +38,12 @@ class ContextAssemblerTest {
             "abcdefghi…",
             ContextBudget.clipChars("abcdefghijklmno", 10),
         )
-    }
-
-    @Test
-    fun `estimator counts tool call arguments and ids`() {
         val plain = ChatMessage("assistant", "")
         val withArgs = ChatMessage(
             "assistant",
             "",
             toolCalls = listOf(PendingToolCall(0, "call_1", "visit", "x".repeat(4_000))),
         )
-
         assertTrue(
             ContextBudget.estimateMessageTokens(withArgs) -
                 ContextBudget.estimateMessageTokens(plain) >= 1_150,
@@ -301,27 +296,7 @@ class ContextAssemblerTest {
 
         assertTrue(assembled.estimatedInputTokens <= ContextBudget.usableWindow(1_000))
         assertTrue(assembled.systemPrompt.contains("Earlier conversation summary:"))
-        assertEquals(listOf("message 2", "message 3"), assembled.history.map { it.content })
-    }
-
-    @Test
-    fun `oversized summary is clipped so the input still fits the budget`() {
-        val rows = listOf(StoredThreadMessage(2L, StoredMessage("user", "summarized")))
-        val assembled = ContextAssembler().assemble(
-            agentId = 1L,
-            speakerNames = emptyMap(),
-            baseSystemPrompt = "base",
-            toolSchemas = toolSchemas,
-            contextWindow = 1_000,
-            summary = "detail ".repeat(1_000),
-            summaryThroughMessageId = 2L,
-            historyMessages = rows,
-            turnText = "turn",
-            turnImages = emptyList(),
-        )
-
-        assertTrue(assembled.systemPrompt.contains("Earlier conversation summary:"))
         assertTrue(assembled.systemPrompt.contains("[truncated]"))
-        assertTrue(assembled.estimatedInputTokens <= ContextBudget.usableWindow(1_000))
+        assertEquals(listOf("message 2", "message 3"), assembled.history.map { it.content })
     }
 }

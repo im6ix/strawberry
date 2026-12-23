@@ -1,19 +1,16 @@
 package ai.strawberry.browse
 
-import java.util.concurrent.CountDownLatch
+import ai.strawberry.runSuspending
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
-import okhttp3.OkHttpClient
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.SocketPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -133,16 +130,4 @@ class FastFetcherTest {
         assertTrue("expected Error, was $result", result is FastFetchResult.Error)
     }
 
-    private fun <T> runSuspending(block: suspend () -> T): T {
-        var outcome: Result<T>? = null
-        val done = CountDownLatch(1)
-        block.startCoroutine(
-            Continuation(EmptyCoroutineContext) { result ->
-                outcome = result
-                done.countDown()
-            },
-        )
-        assertTrue("fetch did not finish", done.await(10, TimeUnit.SECONDS))
-        return outcome!!.getOrThrow()
-    }
 }

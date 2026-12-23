@@ -1,18 +1,14 @@
 package ai.strawberry.ui.chat
 
-import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.AgentDeriver
 import ai.strawberry.agent.DerivedAgent
 import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.TranscriptRenderer
 import ai.strawberry.agent.TurnChainRunner
-import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
-import ai.strawberry.store.Agent
 import ai.strawberry.store.AgentStore
-import ai.strawberry.store.AgentThread
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.ThreadKind
@@ -29,68 +25,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-
-/** One agent-loop invocation. The factory is called per send, so every run gets a fresh loop + cache. */
-fun interface AgentRunner {
-    suspend fun run(
-        model: String,
-        turn: ChatMessage,
-        history: List<ChatMessage>,
-        emit: (LoopEvent) -> Unit,
-    ): String
-}
-
-/** The ViewModel's window onto AssistCoordinator (T10); T12 adapts the real coordinator. */
-interface AssistSession : AssistGateway {
-    val pending: StateFlow<AssistRequest?>
-    fun onAssistTapped()
-    fun continueAfterHuman()
-    fun cancel()
-}
-
-/** Ordered event-log entry; T12 formats these into feed row copy. */
-sealed class FeedItem {
-    data class Searching(val query: String) : FeedItem()
-    data class Visiting(val url: String) : FeedItem()
-    data class Stuck(val url: String) : FeedItem()
-    data class Resumed(val url: String) : FeedItem()
-    data class VisitFailed(val url: String, val reason: String) : FeedItem()
-    data class Interacting(val url: String, val action: String) : FeedItem()
-    data class ToolStarted(val name: String, val args: JSONObject) : FeedItem()
-    data class ToolFinished(val name: String, val ok: Boolean, val hits: Int? = null) : FeedItem()
-    data object WrapUpNotice : FeedItem()
-    data class Done(val visitedPages: Int) : FeedItem()
-    data object Aborted : FeedItem()
-    data class Failed(val message: String) : FeedItem()
-}
-
-/** One picked image already copied into app storage. */
-data class StoredAttachment(val path: String, val mime: String)
-
-data class ChatUiState(
-    val feed: List<FeedItem> = emptyList(),
-    val assistRequest: AssistRequest? = null,
-    val isRunning: Boolean = false,
-    val answer: String = "",
-    val transcript: List<StoredMessage> = emptyList(),
-    val modelId: String = ModelCatalog.defaultId,
-    val memberModelIds: List<String> = emptyList(),
-    val chatId: Long? = null,
-    /** Monotonic start time of the active run; 0 when idle. Keeps the feed timer across navigation. */
-    val runStartedAt: Long = 0L,
-    /** Set while the agent drives the shared browser; MainActivity auto-opens the tab over the app. */
-    val interactUrl: String? = null,
-    val agentId: Long? = null,
-    val agentName: String = "",
-    val agentEmoji: String = "",
-    val agentColor: String = "",
-    val threadTitle: String = "",
-    val isGroup: Boolean = false,
-    val groupMemberNames: List<String> = emptyList(),
-    val speakerNames: Map<Long, String> = emptyMap(),
-    val pendingNewAgent: Boolean = false,
-)
 
 /**
  * Owns at most one agent run. [newRunner] is called once per [send]; it must build a fresh
@@ -112,6 +46,7 @@ class ChatViewModel(
 
     private val _state = MutableStateFlow(ChatUiState(modelId = defaultModel()))
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
+    private val metadata = ThreadMetadata(store, agents, defaultModel)
 
     private var job: Job? = null
 
@@ -163,7 +98,7 @@ class ChatViewModel(
             }
             return
         }
-        val meta = metadataFor(store.thread(chatId))
+        val meta = metadata.forThread(store.thread(chatId))
         pendingModelOverride = null
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
@@ -203,7 +138,7 @@ class ChatViewModel(
     /** Refreshes the visible transcript from SQLite when a background run updated this chat. */
     fun refreshFromStore(chatId: Long) {
         if (this.chatId != chatId) return
-        val meta = metadataFor(store.thread(chatId))
+        val meta = metadata.forThread(store.thread(chatId))
         _state.update {
             it.copy(
                 transcript = store.messages(chatId),
@@ -330,7 +265,7 @@ class ChatViewModel(
             ChatUiState(
                 modelId = it.modelId,
                 memberModelIds = emptyList(),
-                speakerNames = metadataFor(null).speakerNames,
+                speakerNames = metadata.forThread(null).speakerNames,
             )
         }
     }
@@ -477,7 +412,7 @@ class ChatViewModel(
                     targetChat = main.id
                     if (generation == runGeneration) {
                         chatId = main.id
-                        val meta = metadataFor(main)
+                        val meta = metadata.forThread(main)
                         _state.update {
                             it.copy(
                                 chatId = main.id,
@@ -505,7 +440,7 @@ class ChatViewModel(
                         thread.id
                     }
                     targetChat = chat
-                    val meta = metadataFor(store.thread(chat))
+                    val meta = metadata.forThread(store.thread(chat))
                     if (generation == runGeneration) {
                         _state.update {
                             it.copy(
@@ -533,7 +468,7 @@ class ChatViewModel(
                         it.copy(
                             chatId = chat,
                             transcript = store.messages(chat),
-                            speakerNames = metadataFor(store.thread(chat)).speakerNames,
+                            speakerNames = metadata.forThread(store.thread(chat)).speakerNames,
                         )
                     }
                 }
@@ -553,7 +488,7 @@ class ChatViewModel(
                 }
                 completed = true
                 if (generation == runGeneration) {
-                    val meta = metadataFor(store.thread(chat))
+                    val meta = metadata.forThread(store.thread(chat))
                     val answer = result.answers.lastOrNull()?.content.orEmpty()
                     _state.update { current ->
                         if (chatId == chat) {
@@ -691,81 +626,4 @@ class ChatViewModel(
     /** The human tapped Continue on the paused screen: resume the waiting run now. */
     fun continueAfterHuman() = assist.continueAfterHuman()
 
-    private data class ThreadMeta(
-        val agentId: Long? = null,
-        val agentName: String = "",
-        val agentEmoji: String = "",
-        val agentColor: String = "",
-        val threadTitle: String = "",
-        val isGroup: Boolean = false,
-        val groupMemberNames: List<String> = emptyList(),
-        val modelId: String = "",
-        val memberModelIds: List<String> = emptyList(),
-        val speakerNames: Map<Long, String> = emptyMap(),
-    )
-
-    private fun effectiveModel(agent: Agent): String =
-        agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel()
-
-    private fun metadataFor(thread: AgentThread?): ThreadMeta {
-        val all = agents?.list().orEmpty()
-        val speakerNames = all.associate { it.id to it.name }
-        if (thread == null) return ThreadMeta(modelId = defaultModel(), speakerNames = speakerNames)
-        if (thread.kind == ThreadKind.GROUP) {
-            val members = store.members(thread.id).mapNotNull { id -> all.firstOrNull { it.id == id } }
-            val names = members.map { it.name }.ifEmpty {
-                store.members(thread.id).map { "Agent $it" }
-            }
-            val memberModels = members.map(::effectiveModel).ifEmpty { listOf(defaultModel()) }
-            return ThreadMeta(
-                threadTitle = thread.title,
-                isGroup = true,
-                groupMemberNames = names,
-                modelId = defaultModel(),
-                memberModelIds = memberModels,
-                speakerNames = speakerNames,
-            )
-        }
-        val owner: Agent? = thread.ownerAgentId?.let { id -> all.firstOrNull { it.id == id } }
-            ?: thread.ownerAgentId?.let { runCatching { agents?.get(it) }.getOrNull() }
-        return ThreadMeta(
-            agentId = owner?.id ?: thread.ownerAgentId,
-            agentName = owner?.name.orEmpty(),
-            agentEmoji = owner?.avatarEmoji.orEmpty(),
-            agentColor = owner?.avatarColor.orEmpty(),
-            threadTitle = thread.title,
-            isGroup = false,
-            modelId = owner?.let(::effectiveModel) ?: defaultModel(),
-            speakerNames = speakerNames,
-        )
-    }
-
-    private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
-        is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
-        // Any text streamed before a tool call is preamble, not the final answer; clear it
-        // so the live document starts clean when the model's next response streams in.
-        is LoopEvent.ToolStarted -> copy(
-            answer = "",
-            feed = feed + FeedItem.ToolStarted(event.name, event.args),
-        )
-        is LoopEvent.ToolFinished -> {
-            val hits = if (toolName == "web_search" && event.result.ok) {
-                event.result.json.optJSONArray("results")?.length()
-            } else {
-                null
-            }
-            copy(feed = feed + FeedItem.ToolFinished(toolName, event.result.ok, hits))
-        }
-        is ActivityEvent.Searching -> copy(feed = feed + FeedItem.Searching(event.query))
-        is ActivityEvent.Visiting -> copy(feed = feed + FeedItem.Visiting(event.url))
-        is ActivityEvent.Stuck -> copy(feed = feed + FeedItem.Stuck(event.url))
-        is ActivityEvent.Resumed -> copy(feed = feed + FeedItem.Resumed(event.url))
-        is ActivityEvent.VisitFailed -> copy(feed = feed + FeedItem.VisitFailed(event.url, event.reason))
-        is ActivityEvent.Interacting -> copy(
-            feed = feed + FeedItem.Interacting(event.url, event.action),
-            interactUrl = event.url,
-        )
-        LoopEvent.WrapUpNotice -> copy(feed = feed + FeedItem.WrapUpNotice)
-        is LoopEvent.Done -> copy(feed = feed + FeedItem.Done(event.visitedPages))
-    }
 }

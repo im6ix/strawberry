@@ -22,7 +22,6 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -251,8 +250,9 @@ class ScheduledRunMonitorTest {
         run(ScheduleWorkerInput(schedule.id, schedule.revision, due), model)
 
         val saved = store.get(schedule.id)!!
-        assertEquals(ObservationStatus.VERIFIED, saved.baseline!!.status)
-        assertEquals("quiz-1", saved.baseline!!.value)
+        val savedBaseline = saved.baseline!!
+        assertEquals(ObservationStatus.VERIFIED, savedBaseline.status)
+        assertEquals("quiz-1", savedBaseline.value)
         val run = store.latestRun(schedule.id)!!
         assertEquals(ObservationStatus.UNAVAILABLE, run.observation!!.status)
         assertTrue(chatStore.messages(chatId).isEmpty())

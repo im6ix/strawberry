@@ -235,7 +235,7 @@ private fun FeedRowView(row: FeedRow, onOpenUrl: (String) -> Unit) {
                 if (row.openUrl != null) {
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { row.openUrl?.let(onOpenUrl) }
+                        .clickable { onOpenUrl(row.openUrl) }
                         .semantics { contentDescription = "Open page in browser" }
                 } else {
                     Modifier

@@ -1,8 +1,6 @@
 package ai.strawberry
 
-import ai.strawberry.agent.AgentLoop
-import ai.strawberry.agent.PageCache
-import ai.strawberry.agent.ToolRegistry
+import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetchResult
@@ -11,10 +9,10 @@ import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewEngine
 import ai.strawberry.browse.WebViewResult
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.tools.VisitTool
-import ai.strawberry.ui.chat.AgentRunner
 import ai.strawberry.ui.chat.AssistSession
 import ai.strawberry.ui.chat.ChatViewModel
 import ai.strawberry.ui.chat.FeedItem
@@ -45,7 +43,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** The real send stack: ChatViewModel -> AgentLoop -> GoApiClient SSE -> VisitTool -> ChatStore. */
+/** The real send stack: ChatViewModel -> TurnChainRunner -> AgentLoop -> GoApiClient SSE -> VisitTool -> ChatStore. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class FullRunTest {
@@ -107,18 +105,29 @@ class FullRunTest {
             }.build(),
         )
         val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
         val store = ChatStore(app)
-        val cache = PageCache()
+        val agents = AgentStore(app)
         val client = GoApiClient(server.url("/v1/chat/completions").toString(), "sk-test", "sess-full")
         val vm = ChatViewModel(
             store = store,
-            newRunner = { gateway ->
-                val fetch = FetchEngine(fast, unusedWeb, ChallengeDetector(), cache, gateway)
-                val loop = AgentLoop(client, ToolRegistry(listOf(VisitTool(fetch))), cache = cache)
-                AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
-            },
+            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
+            defaultModel = { "test-model" },
+            agents = agents,
+            newTurnChain = { gateway ->
+                TurnChainRunner(
+                    store = store,
+                    agents = agents,
+                    client = client,
+                    defaultModel = { "test-model" },
+                    toolFactory = { _, _, cache ->
+                        val fetch = FetchEngine(fast, unusedWeb, ChallengeDetector(), cache, gateway)
+                        listOf(VisitTool(fetch))
+                    },
+                )
+            },
         )
 
         vm.send("find strawberry season")

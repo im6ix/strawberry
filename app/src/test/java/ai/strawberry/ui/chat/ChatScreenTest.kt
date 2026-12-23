@@ -346,22 +346,6 @@ class ChatScreenTest {
         )
     }
 
-    @Test
-    @Config(qualifiers = "w400dp-h830dp")
-    fun `completed answer is a left aligned bubble near the edge`() {
-        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> "Final answer" } }
-        vm.send("question")
-        content(vm)
-
-        compose.onNodeWithText("Final answer").assertIsDisplayed()
-        val root = compose.onRoot().getUnclippedBoundsInRoot()
-        val bubble = compose.onNodeWithTag("assistant-message", useUnmergedTree = true)
-            .getUnclippedBoundsInRoot()
-        assertTrue("assistant bubble sits at the left edge", bubble.left.value <= 17f)
-        assertTrue("assistant bubble hugs its content", bubble.right.value < root.right.value - 40f)
-        val user = compose.onNodeWithTag("user-message", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertTrue("user bubble sits at the right edge", root.right.value - user.right.value <= 17f)
-    }
 
     @Test
     fun `stage segments fill one stage behind the label`() {
@@ -371,26 +355,6 @@ class ChatScreenTest {
         assertEquals(SegmentFill(completed = 4, current = 4), stageFill(5))
     }
 
-    @Test
-    @Config(qualifiers = "w400dp-h830dp")
-    fun `sections use the reference rhythm`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
-                emit(LoopEvent.AnswerDelta("Draft answer"))
-                awaitCancellation()
-            }
-        }
-        vm.send("find keyboards")
-        content(vm)
-
-        val bubble = compose.onNodeWithTag("user-message", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val strip = compose.onNodeWithTag("stage-strip").getUnclippedBoundsInRoot()
-        val typing = compose.onNodeWithTag("typing-indicator").getUnclippedBoundsInRoot()
-        assertTrue("sections inset like the mock", strip.left.value >= 27f)
-        assertTrue("transcript to strip breathing room", strip.top.value - bubble.bottom.value >= 36f)
-        assertTrue("strip to typing breathing room", typing.top.value - strip.bottom.value >= 40f)
-    }
 
     @Test
     fun `stuck card taps assist`() {

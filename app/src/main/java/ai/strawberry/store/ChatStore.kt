@@ -3,54 +3,6 @@ package ai.strawberry.store
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 
-/** One persisted message; [attachmentPath] and [attachmentMime] are set only when a file was attached. */
-data class StoredMessage(
-    val role: String,
-    val content: String,
-    val attachmentPath: String? = null,
-    val attachmentMime: String? = null,
-    /** The speaking agent for agent messages; null for user and system messages. */
-    val senderAgentId: Long? = null,
-)
-
-/** A stored message together with its stable SQLite id, used by summaries and recall. */
-data class StoredThreadMessage(
-    val id: Long,
-    val message: StoredMessage,
-)
-
-data class ThreadSummaryState(
-    val summary: String?,
-    val throughMessageId: Long?,
-)
-
-/** One bounded recall search result over an accessible thread's messages or summary. */
-data class HistoryHit(
-    val threadId: Long,
-    val threadTitle: String,
-    val updatedAt: Long,
-    val source: String,
-    val snippet: String,
-)
-
-/** One row of the home history list, derived from a thread's messages and never stored itself. */
-data class ChatSummary(
-    val id: Long,
-    val createdAt: Long,
-    val title: String,
-    val preview: String,
-    val sourceCount: Int,
-    val answered: Boolean,
-    val kind: String = "direct",
-    val ownerAgentId: Long? = null,
-    val isMain: Boolean = false,
-    val agentName: String? = null,
-    val agentEmoji: String? = null,
-    val agentColor: String? = null,
-    val memberNames: List<String> = emptyList(),
-    val updatedAt: Long = createdAt,
-)
-
 /** Persists agents' threads and transcripts in raw SQLite, including the v1/v2 migration. */
 open class ChatStore(context: android.content.Context) {
 
@@ -68,10 +20,6 @@ open class ChatStore(context: android.content.Context) {
     fun strawberryAgentId(): Long =
         ConversationSchema.existingSupervisorId(writableDatabase)
             ?: error("Strawberry supervisor is not seeded")
-
-    fun ensureStrawberrySeeded() {
-        ConversationSchema.ensureSeeded(writableDatabase)
-    }
 
     // ---- Agents' main threads and generic threads ----
 
@@ -119,18 +67,14 @@ open class ChatStore(context: android.content.Context) {
         } else {
             ""
         }
-        val id = writableDatabase.insertOrThrow(
-            "threads",
-            null,
-            ContentValues().apply {
-                put("kind", ThreadKind.DIRECT.db())
-                put("title", title)
-                put("title_custom", if (title.isNotBlank()) 1 else 0)
-                put("owner_agent_id", agentId)
-                put("is_main", 1)
-                put("created_at", now)
-                put("updated_at", now)
-            },
+        val id = insertThread(
+            db = writableDatabase,
+            kind = ThreadKind.DIRECT,
+            title = title,
+            titleCustom = title.isNotBlank(),
+            ownerAgentId = agentId,
+            isMain = true,
+            now = now,
         )
         return checkNotNull(thread(id))
     }
@@ -146,18 +90,14 @@ open class ChatStore(context: android.content.Context) {
         title: String = "",
         now: Long = System.currentTimeMillis(),
     ): AgentThread {
-        val id = writableDatabase.insertOrThrow(
-            "threads",
-            null,
-            ContentValues().apply {
-                put("kind", ThreadKind.DIRECT.db())
-                put("title", title.trim())
-                put("title_custom", if (title.isNotBlank()) 1 else 0)
-                put("owner_agent_id", agentId)
-                put("is_main", 0)
-                put("created_at", now)
-                put("updated_at", now)
-            },
+        val id = insertThread(
+            db = writableDatabase,
+            kind = ThreadKind.DIRECT,
+            title = title.trim(),
+            titleCustom = title.isNotBlank(),
+            ownerAgentId = agentId,
+            isMain = false,
+            now = now,
         )
         return checkNotNull(thread(id))
     }
@@ -178,18 +118,14 @@ open class ChatStore(context: android.content.Context) {
         var threadId = 0L
         db.beginTransaction()
         try {
-            threadId = db.insertOrThrow(
-                "threads",
-                null,
-                ContentValues().apply {
-                    put("kind", ThreadKind.GROUP.db())
-                    putNull("owner_agent_id")
-                    put("title", resolvedTitle)
-                    put("title_custom", 1)
-                    put("is_main", 0)
-                    put("created_at", now)
-                    put("updated_at", now)
-                },
+            threadId = insertThread(
+                db = db,
+                kind = ThreadKind.GROUP,
+                title = resolvedTitle,
+                titleCustom = true,
+                ownerAgentId = null,
+                isMain = false,
+                now = now,
             )
             unique.forEach { agentId ->
                 db.insertWithOnConflict(
@@ -325,20 +261,9 @@ open class ChatStore(context: android.content.Context) {
                 "id = ?",
                 arrayOf(threadId.toString()),
             )
-            ftsUpsert(db, "summary", threadId, threadId, clean)
+            RecallIndex.upsert(db, "summary", threadId, threadId, clean)
             db.setTransactionSuccessful()
             return true
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    fun invalidateSummary(threadId: Long) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            invalidateSummaryInternal(db, threadId)
-            db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
@@ -381,19 +306,8 @@ open class ChatStore(context: android.content.Context) {
         return candidate.takeIf { allowed }
     }
 
-    fun searchHistory(agentId: Long, query: String, limit: Int = DEFAULT_SEARCH_LIMIT): List<HistoryHit> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val accessible = threadsForAgent(agentId)
-        if (accessible.isEmpty()) return emptyList()
-        val byId = accessible.associateBy { it.id }
-        val capped = limit.coerceIn(1, MAX_SEARCH_LIMIT)
-        val tokens = tokenizeQuery(trimmed)
-        if (tokens.isEmpty()) return emptyList()
-        val ftsHits = searchHistoryFts(tokens, byId)
-        val hits = ftsHits ?: searchHistoryLike(tokens, byId)
-        return hits.take(capped)
-    }
+    fun searchHistory(agentId: Long, query: String, limit: Int = DEFAULT_SEARCH_LIMIT): List<HistoryHit> =
+        RecallIndex.search(readableDatabase, threadsForAgent(agentId), query, limit)
 
     private fun updateThreadTitleInternal(threadId: Long, title: String, now: Long) {
         writableDatabase.update(
@@ -412,7 +326,7 @@ open class ChatStore(context: android.content.Context) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            ftsDeleteThread(db, threadId)
+            RecallIndex.deleteThread(db, threadId)
             db.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
             db.delete("thread_members", "thread_id = ?", arrayOf(threadId.toString()))
             db.delete("threads", "id = ?", arrayOf(threadId.toString()))
@@ -464,7 +378,7 @@ open class ChatStore(context: android.content.Context) {
                     putNullableString("attachment_mime", attachmentMime)
                 },
             )
-            ftsUpsert(db, "message", threadId, id, content)
+            RecallIndex.upsert(db, "message", threadId, id, content)
             val now = System.currentTimeMillis()
             val (existingTitle, existingCustom) = db.rawQuery(
                 "SELECT title, title_custom FROM threads WHERE id = ? LIMIT 1",
@@ -505,7 +419,7 @@ open class ChatStore(context: android.content.Context) {
         ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return
         db.beginTransaction()
         try {
-            ftsDeleteMessage(db, id)
+            RecallIndex.deleteMessage(db, id)
             db.delete("messages", "id = ?", arrayOf(id.toString()))
             invalidateSummaryIfMessageAtOrBeforeWatermark(db, threadId, id)
             db.setTransactionSuccessful()
@@ -578,99 +492,6 @@ open class ChatStore(context: android.content.Context) {
         return summary.copy(title = summary.title.ifBlank { ConversationSchema.STRAWBERRY_NAME })
     }
 
-    private fun querySummaries(includeEmptyMain: Boolean): List<ChatSummary> {
-        data class Accum(
-            var id: Long = 0L,
-            var createdAt: Long = 0L,
-            var updatedAt: Long = 0L,
-            var kind: String = "direct",
-            var storedTitle: String = "",
-            var ownerAgentId: Long? = null,
-            var isMain: Boolean = false,
-            var agentName: String? = null,
-            var agentEmoji: String? = null,
-            var agentColor: String? = null,
-            var firstUserTitle: String? = null,
-            var preview: String = "",
-            var answered: Boolean = false,
-            var sourceCount: Int = 0,
-            var hasMessage: Boolean = false,
-        )
-
-        val rows = readableDatabase.rawQuery(
-            "SELECT t.id, t.created_at, t.updated_at, t.kind, t.title, t.owner_agent_id, t.is_main, " +
-                "a.name, a.avatar_emoji, a.avatar_color, m.role, m.content " +
-                "FROM threads t " +
-                "LEFT JOIN agents a ON a.id = t.owner_agent_id " +
-                "LEFT JOIN messages m ON m.thread_id = t.id " +
-                "ORDER BY t.updated_at DESC, t.id DESC, m.id ASC",
-            null,
-        )
-        val out = mutableListOf<ChatSummary>()
-        var current: Accum? = null
-        fun finish() {
-            val acc = current ?: return
-            // Main threads stay invisible in Home history until they have a message; the
-            // permanent Strawberry default chat is surfaced separately by defaultChatSummary().
-            if (!acc.hasMessage && acc.isMain && !includeEmptyMain) return
-            // A set thread/group title wins; only untitled threads derive from the first user message.
-            val title = acc.storedTitle.ifBlank { acc.firstUserTitle.orEmpty() }
-            val members = if (acc.kind == ThreadKind.GROUP.name.lowercase()) {
-                agentNames(members(acc.id))
-            } else {
-                emptyList()
-            }
-            out += ChatSummary(
-                id = acc.id,
-                createdAt = acc.createdAt,
-                title = title,
-                preview = acc.preview,
-                sourceCount = acc.sourceCount,
-                answered = acc.answered,
-                kind = acc.kind,
-                ownerAgentId = acc.ownerAgentId,
-                isMain = acc.isMain,
-                agentName = acc.agentName,
-                agentEmoji = acc.agentEmoji,
-                agentColor = acc.agentColor,
-                memberNames = members,
-                updatedAt = acc.updatedAt,
-            )
-        }
-        rows.use { cursor ->
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(0)
-                if (current?.id != id) {
-                    finish()
-                    current = Accum(
-                        id = id,
-                        createdAt = cursor.getLong(1),
-                        updatedAt = cursor.getLong(2),
-                        kind = cursor.getString(3),
-                        storedTitle = cursor.getString(4),
-                        ownerAgentId = if (cursor.isNull(5)) null else cursor.getLong(5),
-                        isMain = cursor.getInt(6) != 0,
-                        agentName = if (cursor.isNull(7)) null else cursor.getString(7),
-                        agentEmoji = if (cursor.isNull(8)) null else cursor.getString(8),
-                        agentColor = if (cursor.isNull(9)) null else cursor.getString(9),
-                    )
-                }
-                val acc = current
-                if (cursor.isNull(10)) continue
-                acc.hasMessage = true
-                val role = cursor.getString(10)
-                val content = cursor.getString(11)
-                if (role == "user" && acc.firstUserTitle == null) acc.firstUserTitle = content
-                if (role == "assistant") {
-                    acc.preview = content
-                    acc.answered = true
-                    acc.sourceCount += URL.findAll(content).count()
-                }
-            }
-            finish()
-        }
-        return out
-    }
 
     /** Deletes the row at [index] and every later row in the same thread. */
     fun deleteFromAt(threadId: Long, index: Int) {
@@ -683,7 +504,7 @@ open class ChatStore(context: android.content.Context) {
                 "SELECT id FROM messages WHERE thread_id = ? AND id >= ?",
                 arrayOf(threadId.toString(), targetId.toString()),
             ).use { cursor -> while (cursor.moveToNext()) deletedIds += cursor.getLong(0) }
-            deletedIds.forEach { ftsDeleteMessage(db, it) }
+            deletedIds.forEach { RecallIndex.deleteMessage(db, it) }
             db.delete(
                 "messages",
                 "thread_id = ? AND id >= ?",
@@ -701,7 +522,7 @@ open class ChatStore(context: android.content.Context) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            ftsClear(db)
+            RecallIndex.clear(db)
             db.delete("messages", null, null)
             db.delete("thread_members", null, null)
             db.delete("threads", null, null)
@@ -712,18 +533,15 @@ open class ChatStore(context: android.content.Context) {
             val now = System.currentTimeMillis()
             val strawberryId = ConversationSchema.existingSupervisorId(db)
             agentIds.forEach { agentId ->
-                db.insertOrThrow(
-                    "threads",
-                    null,
-                    ContentValues().apply {
-                        put("kind", ThreadKind.DIRECT.db())
-                        put("title", if (agentId == strawberryId) ConversationSchema.STRAWBERRY_NAME else "")
-                        put("title_custom", if (agentId == strawberryId) 1 else 0)
-                        put("owner_agent_id", agentId)
-                        put("is_main", 1)
-                        put("created_at", now)
-                        put("updated_at", now)
-                    },
+                val isStrawberry = agentId == strawberryId
+                insertThread(
+                    db = db,
+                    kind = ThreadKind.DIRECT,
+                    title = if (isStrawberry) ConversationSchema.STRAWBERRY_NAME else "",
+                    titleCustom = isStrawberry,
+                    ownerAgentId = agentId,
+                    isMain = true,
+                    now = now,
                 )
             }
             db.setTransactionSuccessful()
@@ -731,6 +549,28 @@ open class ChatStore(context: android.content.Context) {
             db.endTransaction()
         }
     }
+
+    private fun insertThread(
+        db: SQLiteDatabase,
+        kind: ThreadKind,
+        title: String,
+        titleCustom: Boolean,
+        ownerAgentId: Long?,
+        isMain: Boolean,
+        now: Long,
+    ): Long = db.insertOrThrow(
+        "threads",
+        null,
+        ContentValues().apply {
+            put("kind", kind.db())
+            put("title", title)
+            put("title_custom", if (titleCustom) 1 else 0)
+            if (ownerAgentId == null) putNull("owner_agent_id") else put("owner_agent_id", ownerAgentId)
+            put("is_main", if (isMain) 1 else 0)
+            put("created_at", now)
+            put("updated_at", now)
+        },
+    )
 
     private fun touchThread(threadId: Long) {
         writableDatabase.update(
@@ -747,17 +587,6 @@ open class ChatStore(context: android.content.Context) {
             arrayOf(agentId.toString()),
         ).use { it.moveToFirst() }
 
-    private fun agentNames(ids: List<Long>): List<String> {
-        if (ids.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        ids.forEach { id ->
-            readableDatabase.rawQuery(
-                "SELECT name FROM agents WHERE id = ? LIMIT 1",
-                arrayOf(id.toString()),
-            ).use { if (it.moveToFirst()) out += it.getString(0) }
-        }
-        return out
-    }
 
     private fun android.database.Cursor.toThread(): AgentThread = AgentThread(
         id = getLong(getColumnIndexOrThrow("id")),
@@ -815,204 +644,7 @@ open class ChatStore(context: android.content.Context) {
             "id = ?",
             arrayOf(threadId.toString()),
         )
-        ftsDeleteSummary(db, threadId)
-    }
-
-    private fun tokenizeQuery(query: String): List<String> =
-        Regex("[\\p{L}\\p{N}_]+")
-            .findAll(query)
-            .map { it.value }
-            .filter { it.isNotBlank() }
-            .take(8)
-            .toList()
-
-    private fun searchHistoryFts(
-        tokens: List<String>,
-        accessible: Map<Long, AgentThread>,
-    ): List<HistoryHit>? {
-        val db = readableDatabase
-        if (!ftsTableExists(db)) return null
-        return try {
-            val match = tokens.joinToString(" AND ") { token ->
-                "\"" + token.replace("\"", "\"\"") + "\""
-            }
-            val hits = mutableListOf<HistoryHit>()
-            db.rawQuery(
-                "SELECT doc_type, thread_id, body FROM recall_fts WHERE body MATCH ?",
-                arrayOf(match),
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val threadId = cursor.getString(1)?.toLongOrNull() ?: continue
-                    val thread = accessible[threadId] ?: continue
-                    val source = cursor.getString(0).orEmpty()
-                    val body = cursor.getString(2).orEmpty()
-                    hits += HistoryHit(
-                        threadId = threadId,
-                        threadTitle = recallTitle(thread),
-                        updatedAt = thread.updatedAt,
-                        source = source,
-                        snippet = recallSnippet(body, tokens),
-                    )
-                }
-            }
-            hits.sortedWith(
-                compareByDescending<HistoryHit> { it.updatedAt }
-                    .thenByDescending { it.threadId }
-                    .thenBy { it.source },
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun searchHistoryLike(
-        tokens: List<String>,
-        accessible: Map<Long, AgentThread>,
-    ): List<HistoryHit> {
-        if (accessible.isEmpty()) return emptyList()
-        val db = readableDatabase
-        val ids = accessible.keys.toList()
-        val idPlaceholders = ids.joinToString(",") { "?" }
-        val likeArgs = tokens.map { "%$it%" }
-        val contentMatch = tokens.joinToString(" AND ") { "content LIKE ?" }
-        val summaryMatch = tokens.joinToString(" AND ") { "summary LIKE ?" }
-        val hits = mutableListOf<HistoryHit>()
-
-        db.rawQuery(
-            "SELECT m.thread_id, m.content FROM messages m " +
-                "WHERE m.thread_id IN ($idPlaceholders) AND $contentMatch " +
-                "ORDER BY m.id DESC LIMIT ?",
-            (ids.map { it.toString() } + likeArgs + MAX_LIKE_ROWS.toString()).toTypedArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val threadId = cursor.getLong(0)
-                val thread = accessible[threadId] ?: continue
-                hits += HistoryHit(
-                    threadId = threadId,
-                    threadTitle = recallTitle(thread),
-                    updatedAt = thread.updatedAt,
-                    source = "message",
-                    snippet = recallSnippet(cursor.getString(1).orEmpty(), tokens),
-                )
-            }
-        }
-
-        db.rawQuery(
-            "SELECT id, summary FROM threads " +
-                "WHERE id IN ($idPlaceholders) AND summary IS NOT NULL AND $summaryMatch",
-            (ids.map { it.toString() } + likeArgs).toTypedArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val threadId = cursor.getLong(0)
-                val thread = accessible[threadId] ?: continue
-                hits += HistoryHit(
-                    threadId = threadId,
-                    threadTitle = recallTitle(thread),
-                    updatedAt = thread.updatedAt,
-                    source = "summary",
-                    snippet = recallSnippet(cursor.getString(1).orEmpty(), tokens),
-                )
-            }
-        }
-        return hits.sortedWith(
-            compareByDescending<HistoryHit> { it.updatedAt }
-                .thenByDescending { it.threadId }
-                .thenBy { it.source },
-        )
-    }
-
-    private fun recallTitle(thread: AgentThread): String =
-        thread.title.trim().ifBlank { "Untitled thread" }
-
-    private fun recallSnippet(body: String, tokens: List<String>): String {
-        val normalized = body.replace(Regex("\\s+"), " ").trim()
-        if (normalized.isEmpty()) return ""
-        if (normalized.length <= SNIPPET_CHARS) return normalized
-        val lower = normalized.lowercase()
-        val matchIndex = tokens.asSequence()
-            .map { lower.indexOf(it.lowercase()) }
-            .filter { it >= 0 }
-            .minOrNull()
-            ?: 0
-        val start = (matchIndex - SNIPPET_CONTEXT).coerceAtLeast(0)
-        val prefix = if (start > 0) "…" else ""
-        val maxBody = SNIPPET_CHARS - prefix.length - 1
-        val raw = normalized.substring(start, (start + maxBody).coerceAtMost(normalized.length))
-        val suffix = if (start + raw.length < normalized.length) "…" else ""
-        return prefix + raw.take((SNIPPET_CHARS - prefix.length - suffix.length).coerceAtLeast(0)) + suffix
-    }
-
-    private fun ftsTableExists(db: SQLiteDatabase): Boolean =
-        try {
-            db.rawQuery(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recall_fts' LIMIT 1",
-                null,
-            ).use { it.moveToFirst() }
-        } catch (_: Exception) {
-            false
-        }
-
-    private fun ftsUpsert(
-        db: SQLiteDatabase,
-        docType: String,
-        threadId: Long,
-        refId: Long,
-        body: String,
-    ) {
-        if (!ftsTableExists(db)) return
-        try {
-            db.delete(
-                "recall_fts",
-                "doc_type = ? AND ref_id = ?",
-                arrayOf(docType, refId.toString()),
-            )
-            db.execSQL(
-                "INSERT INTO recall_fts(doc_type, thread_id, ref_id, body) VALUES (?, ?, ?, ?)",
-                arrayOf(docType, threadId.toString(), refId.toString(), body),
-            )
-        } catch (_: Exception) {
-            // Search falls back to LIKE when FTS maintenance fails.
-        }
-    }
-
-    private fun ftsDeleteMessage(db: SQLiteDatabase, messageId: Long) {
-        if (!ftsTableExists(db)) return
-        try {
-            db.delete(
-                "recall_fts",
-                "doc_type = 'message' AND ref_id = ?",
-                arrayOf(messageId.toString()),
-            )
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun ftsDeleteSummary(db: SQLiteDatabase, threadId: Long) {
-        if (!ftsTableExists(db)) return
-        try {
-            db.delete(
-                "recall_fts",
-                "doc_type = 'summary' AND ref_id = ?",
-                arrayOf(threadId.toString()),
-            )
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun ftsDeleteThread(db: SQLiteDatabase, threadId: Long) {
-        if (!ftsTableExists(db)) return
-        try {
-            db.delete("recall_fts", "thread_id = ?", arrayOf(threadId.toString()))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun ftsClear(db: SQLiteDatabase) {
-        if (!ftsTableExists(db)) return
-        try {
-            db.delete("recall_fts", null, null)
-        } catch (_: Exception) {
-        }
+        RecallIndex.deleteSummary(db, threadId)
     }
 
     private companion object {
@@ -1020,11 +652,6 @@ open class ChatStore(context: android.content.Context) {
             "id", "kind", "title", "owner_agent_id", "is_main",
             "summary", "summary_through_message_id", "created_at", "updated_at",
         )
-        val URL = Regex("https?://")
         const val DEFAULT_SEARCH_LIMIT = 5
-        const val MAX_SEARCH_LIMIT = 10
-        const val MAX_LIKE_ROWS = 50
-        const val SNIPPET_CHARS = 180
-        const val SNIPPET_CONTEXT = 60
     }
 }

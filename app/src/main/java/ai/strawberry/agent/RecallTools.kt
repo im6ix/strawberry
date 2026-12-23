@@ -15,7 +15,7 @@ object RecallTools {
 
     fun all(store: ChatStore, agents: AgentStore): List<Tool> = listOf(
         SearchHistoryTool(store),
-        ListThreadsTool(store, agents),
+        ListThreadsTool(store),
         OpenThreadTool(store, agents),
     )
 }
@@ -23,33 +23,18 @@ object RecallTools {
 class SearchHistoryTool(private val store: ChatStore) : Tool {
     override val name = RecallTools.SEARCH
 
-    override fun schema(): JSONObject = JSONObject()
-        .put("type", "function")
-        .put(
-            "function",
+    override fun schema(): JSONObject = recallSchema(
+        name = name,
+        description = "Search your own accessible past thread messages and summaries with short keywords. " +
+            "Use this whenever the user refers to an earlier conversation not in the current context.",
+        properties = JSONObject().put(
+            "query",
             JSONObject()
-                .put("name", name)
-                .put(
-                    "description",
-                    "Search your own accessible past thread messages and summaries with short keywords. " +
-                        "Use this whenever the user refers to an earlier conversation not in the current context.",
-                )
-                .put(
-                    "parameters",
-                    JSONObject()
-                        .put("type", "object")
-                        .put(
-                            "properties",
-                            JSONObject().put(
-                                "query",
-                                JSONObject()
-                                    .put("type", "string")
-                                    .put("description", "Short keyword query, e.g. quiz or exam dates"),
-                            ),
-                        )
-                        .put("required", JSONArray().put("query")),
-                ),
-        )
+                .put("type", "string")
+                .put("description", "Short keyword query, e.g. quiz or exam dates"),
+        ),
+        required = listOf("query"),
+    )
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         val agentId = ctx.info.agentId ?: return ToolResult.error("recall is not available in this run")
@@ -84,30 +69,14 @@ class SearchHistoryTool(private val store: ChatStore) : Tool {
     }
 }
 
-class ListThreadsTool(
-    private val store: ChatStore,
-    private val agents: AgentStore,
-) : Tool {
+class ListThreadsTool(private val store: ChatStore) : Tool {
     override val name = RecallTools.LIST
 
-    override fun schema(): JSONObject = JSONObject()
-        .put("type", "function")
-        .put(
-            "function",
-            JSONObject()
-                .put("name", name)
-                .put(
-                    "description",
-                    "List your accessible threads newest-active first with title, date, and a short " +
-                        "summary snippet. Use it when a history search finds nothing.",
-                )
-                .put(
-                    "parameters",
-                    JSONObject()
-                        .put("type", "object")
-                        .put("properties", JSONObject()),
-                ),
-        )
+    override fun schema(): JSONObject = recallSchema(
+        name = name,
+        description = "List your accessible threads newest-active first with title, date, and a short " +
+            "summary snippet. Use it when a history search finds nothing.",
+    )
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         val agentId = ctx.info.agentId ?: return ToolResult.error("recall is not available in this run")
@@ -154,33 +123,18 @@ class OpenThreadTool(
 ) : Tool {
     override val name = RecallTools.OPEN
 
-    override fun schema(): JSONObject = JSONObject()
-        .put("type", "function")
-        .put(
-            "function",
+    override fun schema(): JSONObject = recallSchema(
+        name = name,
+        description = "Open one of your accessible threads by id and return its title, summary, and a " +
+            "capped window of recent messages.",
+        properties = JSONObject().put(
+            "thread_id",
             JSONObject()
-                .put("name", name)
-                .put(
-                    "description",
-                    "Open one of your accessible threads by id and return its title, summary, and a " +
-                        "capped window of recent messages.",
-                )
-                .put(
-                    "parameters",
-                    JSONObject()
-                        .put("type", "object")
-                        .put(
-                            "properties",
-                            JSONObject().put(
-                                "thread_id",
-                                JSONObject()
-                                    .put("type", "integer")
-                                    .put("description", "Thread id from search_history or list_threads"),
-                            ),
-                        )
-                        .put("required", JSONArray().put("thread_id")),
-                ),
-        )
+                .put("type", "integer")
+                .put("description", "Thread id from search_history or list_threads"),
+        ),
+        required = listOf("thread_id"),
+    )
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         val agentId = ctx.info.agentId ?: return ToolResult.error("recall is not available in this run")
@@ -250,6 +204,27 @@ class OpenThreadTool(
         const val MAX_TITLE_CHARS = 120
     }
 }
+
+private fun recallSchema(
+    name: String,
+    description: String,
+    properties: JSONObject = JSONObject(),
+    required: List<String> = emptyList(),
+): JSONObject = JSONObject()
+    .put("type", "function")
+    .put(
+        "function",
+        JSONObject()
+            .put("name", name)
+            .put("description", description)
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", properties)
+                    .put("required", JSONArray().apply { required.forEach { put(it) } }),
+            ),
+    )
 
 private fun isoDate(epochMillis: Long): String =
     Instant.ofEpochMilli(epochMillis).atZone(ZoneOffset.UTC).toLocalDate().toString()

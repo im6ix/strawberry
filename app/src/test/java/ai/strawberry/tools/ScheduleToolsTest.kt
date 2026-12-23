@@ -1,8 +1,6 @@
 package ai.strawberry.tools
 
 import ai.strawberry.agent.AgentLoop
-import ai.strawberry.agent.PageCache
-import ai.strawberry.agent.RunContext
 import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.ScheduleRunContext
 import ai.strawberry.agent.ScriptedModel
@@ -133,8 +131,9 @@ class ScheduleToolsTest {
         assertEquals("model-a", saved.modelId)
         assertEquals("0 9 * * *", saved.cron)
         assertEquals(Instant.parse("2026-12-24T08:00:00Z").toEpochMilli(), saved.nextRunAt)
-        assertEquals("q1", saved.baseline!!.value)
-        assertEquals(fixedInstant.toEpochMilli(), saved.baseline!!.checkedAt)
+        val baseline = saved.baseline!!
+        assertEquals("q1", baseline.value)
+        assertEquals(fixedInstant.toEpochMilli(), baseline.checkedAt)
         assertEquals(listOf(saved), scheduler.replaced)
         assertTrue(scheduler.cancelled.isEmpty())
         assertEquals(1, createdCount)

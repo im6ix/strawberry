@@ -10,20 +10,13 @@ import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.ModelInfo
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
+import ai.strawberry.runSuspending
 import java.time.ZonedDateTime
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,12 +78,6 @@ class AgentLoopTest {
         AgentLoop(client, registry, maxToolCalls, cache, systemPrompt = prompt)
             .run("test-model", turn, history) { events += it }
     }
-
-    private fun fixture(name: String): String =
-        checkNotNull(javaClass.classLoader!!.getResource("stream/$name")) { "missing fixture $name" }.readText()
-
-    private fun imageUrl(content: JSONArray, index: Int): String =
-        content.getJSONObject(index).getJSONObject("image_url").getString("url")
 
     @Test
     fun `dispatches tool call and loops with result`() {
@@ -264,74 +251,15 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `no history keeps system and turn only`() {
+    fun `current turn images reach the agent request`() {
         val client = FakeClient { _, _ -> ChatResult("ok", emptyList()) }
 
-        runLoop(client, turn = ChatMessage("user", "find reviews"))
+        runLoop(client, turn = ChatMessage("user", "look at this", images = listOf("AAAA", "BBBB")))
 
         assertEquals(
-            listOf(ChatMessage("system", prompt), ChatMessage("user", "find reviews")),
-            client.requests.single().messages,
+            listOf("AAAA", "BBBB"),
+            client.requests.single().messages.last().images,
         )
-    }
-
-    @Test
-    fun `turn images encode as multimodal parts`() {
-        val server = MockWebServer()
-        server.start()
-        try {
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "text/event-stream")
-                    .setBody(fixture("text.sse")),
-            )
-            val client = GoApiClient(server.url("/v1/chat/completions").toString(), "test-key")
-
-            runLoop(client, turn = ChatMessage("user", "look at this", images = listOf("AAAA", "BBBB")))
-
-            val content = JSONObject(server.takeRequest().body.readUtf8())
-                .getJSONArray("messages").getJSONObject(1).getJSONArray("content")
-            assertEquals(3, content.length())
-            assertEquals("text", content.getJSONObject(0).getString("type"))
-            assertEquals("look at this", content.getJSONObject(0).getString("text"))
-            assertEquals("data:image/jpeg;base64,AAAA", imageUrl(content, 1))
-            assertEquals("data:image/jpeg;base64,BBBB", imageUrl(content, 2))
-        } finally {
-            server.shutdown()
-        }
-    }
-
-    @Test
-    fun `history images encode as multimodal parts`() {
-        val server = MockWebServer()
-        server.start()
-        try {
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "text/event-stream")
-                    .setBody(fixture("text.sse")),
-            )
-            val client = GoApiClient(server.url("/v1/chat/completions").toString(), "test-key")
-
-            runLoop(
-                client,
-                turn = ChatMessage("user", "and this?"),
-                history = listOf(
-                    ChatMessage("user", "earlier", images = listOf("CCCC")),
-                    ChatMessage("assistant", "answer"),
-                ),
-            )
-
-            val messages = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages")
-            val historyContent = messages.getJSONObject(1).getJSONArray("content")
-            assertEquals(2, historyContent.length())
-            assertEquals("text", historyContent.getJSONObject(0).getString("type"))
-            assertEquals("earlier", historyContent.getJSONObject(0).getString("text"))
-            assertEquals("data:image/jpeg;base64,CCCC", imageUrl(historyContent, 1))
-            assertEquals("and this?", messages.getJSONObject(3).getString("content"))
-        } finally {
-            server.shutdown()
-        }
     }
 
     @Test
@@ -572,16 +500,4 @@ class AgentLoopTest {
         assertFalse(events.any { it is LoopEvent.Done })
     }
 
-    private fun <T> runSuspending(block: suspend () -> T): T {
-        var outcome: Result<T>? = null
-        val done = CountDownLatch(1)
-        block.startCoroutine(
-            Continuation(EmptyCoroutineContext) { result ->
-                outcome = result
-                done.countDown()
-            },
-        )
-        assertTrue("AgentLoop.run did not finish", done.await(10, TimeUnit.SECONDS))
-        return outcome!!.getOrThrow()
-    }
 }
