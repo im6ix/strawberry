@@ -2,9 +2,9 @@ package ai.strawberry
 
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.store.ChatStore
-import ai.strawberry.ui.ChatUiState
-import ai.strawberry.ui.ChatViewModel
-import ai.strawberry.ui.FeedItem
+import ai.strawberry.ui.chat.ChatUiState
+import ai.strawberry.ui.chat.ChatViewModel
+import ai.strawberry.ui.chat.FeedItem
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo

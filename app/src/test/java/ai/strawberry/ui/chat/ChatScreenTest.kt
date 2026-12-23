@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.LoopEvent
@@ -21,7 +21,6 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -31,7 +30,6 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.swipeUp
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +44,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -158,6 +157,7 @@ class ChatScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w400dp-h830dp")
     fun `running shows stage label pulsing dot and six segments`() {
         val vm = viewModel { _ ->
             AgentRunner { _, _, _, emit ->
@@ -239,6 +239,7 @@ class ChatScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w400dp-h830dp")
     fun `sending follows the newest content when already at the bottom`() {
         val store = ChatStore(app)
         val chat = store.newChat()
@@ -262,44 +263,42 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `tall streaming answer opens at its newest line`() {
+    fun `tall stored answer opens at its newest line`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
         val lines = (1..40).joinToString("\n\n") { "Line $it" }
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.AnswerDelta(lines))
-                awaitCancellation()
-            }
-        }
-        vm.send("question")
+        store.saveMessage(chat, "user", "question")
+        store.saveMessage(chat, "assistant", lines)
+        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        vm.open(chat)
         content(vm)
 
         compose.onNodeWithText("Line 40").assertIsDisplayed()
     }
 
     @Test
-    fun `scrolling up inside the streaming answer is not snapped back`() {
+    fun `scrolling up inside a tall answer is not snapped back by live activity`() {
+        val store = ChatStore(app)
+        val chat = store.newChat()
         val lines = (1..40).joinToString("\n\n") { "Line $it" }
+        store.saveMessage(chat, "user", "question")
+        store.saveMessage(chat, "assistant", lines)
         val gate = CompletableDeferred<Unit>()
-        lateinit var emit: (LoopEvent) -> Unit
-        val vm = viewModel { _ ->
+        val vm = viewModel(store) { _ ->
             AgentRunner { _, _, _, events ->
-                emit = events
-                events(LoopEvent.AnswerDelta(lines))
                 gate.await()
-                events(LoopEvent.AnswerDelta("\n\nLine 41"))
+                events(ActivityEvent.Searching("noise"))
                 awaitCancellation()
             }
         }
-        vm.send("question")
+        vm.open(chat)
         content(vm)
-
-        // Reach the true bottom, then deliberately scroll up inside the tall answer.
-        repeat(3) {
-            compose.onNodeWithTag("chat-list").performTouchInput { swipeUp() }
-        }
+        vm.send("follow up")
         compose.waitForIdle()
+
+        // Deliberately scroll up into the tall answer while live activity is waiting.
         compose.onNodeWithTag("chat-list").performTouchInput {
-            swipeDown(startY = centerY - 40f, endY = centerY + 120f, durationMillis = 600)
+            swipeDown(startY = centerY - 120f, endY = centerY + 160f, durationMillis = 600)
         }
         compose.waitForIdle()
 
@@ -328,6 +327,43 @@ class ChatScreenTest {
     }
 
     @Test
+    fun `running hides streamed text and shows typing animation without description`() {
+        val vm = viewModel { _ ->
+            AgentRunner { _, _, _, emit ->
+                emit(LoopEvent.AnswerDelta("Draft answer"))
+                awaitCancellation()
+            }
+        }
+        vm.send("question")
+        content(vm)
+
+        compose.onNodeWithText("Draft answer").assertDoesNotExist()
+        compose.onNodeWithTag("typing-indicator").assertIsDisplayed()
+        val config = compose.onNodeWithTag("typing-indicator").fetchSemanticsNode().config
+        assertNull(
+            "typing animation has no accessible description",
+            config.getOrNull(SemanticsProperties.ContentDescription),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h830dp")
+    fun `completed answer is a left aligned bubble near the edge`() {
+        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> "Final answer" } }
+        vm.send("question")
+        content(vm)
+
+        compose.onNodeWithText("Final answer").assertIsDisplayed()
+        val root = compose.onRoot().getUnclippedBoundsInRoot()
+        val bubble = compose.onNodeWithTag("assistant-message", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertTrue("assistant bubble sits at the left edge", bubble.left.value <= 17f)
+        assertTrue("assistant bubble hugs its content", bubble.right.value < root.right.value - 40f)
+        val user = compose.onNodeWithTag("user-message", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("user bubble sits at the right edge", root.right.value - user.right.value <= 17f)
+    }
+
+    @Test
     fun `stage segments fill one stage behind the label`() {
         assertEquals(SegmentFill(completed = 0, current = 0), stageFill(0))
         assertEquals(SegmentFill(completed = 1, current = 1), stageFill(2))
@@ -350,10 +386,10 @@ class ChatScreenTest {
 
         val bubble = compose.onNodeWithTag("user-message", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val strip = compose.onNodeWithTag("stage-strip").getUnclippedBoundsInRoot()
-        val answer = compose.onNodeWithText("Draft answer").getUnclippedBoundsInRoot()
+        val typing = compose.onNodeWithTag("typing-indicator").getUnclippedBoundsInRoot()
         assertTrue("sections inset like the mock", strip.left.value >= 27f)
         assertTrue("transcript to strip breathing room", strip.top.value - bubble.bottom.value >= 36f)
-        assertTrue("strip to answer breathing room", answer.top.value - strip.bottom.value >= 40f)
+        assertTrue("strip to typing breathing room", typing.top.value - strip.bottom.value >= 40f)
     }
 
     @Test

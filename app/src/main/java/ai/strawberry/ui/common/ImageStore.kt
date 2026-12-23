@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.common
 
 import android.content.Context
 import android.graphics.Bitmap

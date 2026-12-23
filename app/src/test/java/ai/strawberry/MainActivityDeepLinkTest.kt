@@ -76,8 +76,8 @@ class MainActivityDeepLinkTest {
         }
     }
 
-    private fun MainActivity.chatViewModel(): ai.strawberry.ui.ChatViewModel {
+    private fun MainActivity.chatViewModel(): ai.strawberry.ui.chat.ChatViewModel {
         val field = MainActivity::class.java.getDeclaredField("chatViewModel").apply { isAccessible = true }
-        return field.get(this) as ai.strawberry.ui.ChatViewModel
+        return field.get(this) as ai.strawberry.ui.chat.ChatViewModel
     }
 }

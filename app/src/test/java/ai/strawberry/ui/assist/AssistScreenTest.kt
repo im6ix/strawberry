@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.assist
 
 import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.ui.theme.StrawberryTheme

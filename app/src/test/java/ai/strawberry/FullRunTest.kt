@@ -14,10 +14,10 @@ import ai.strawberry.net.GoApiClient
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.tools.VisitTool
-import ai.strawberry.ui.AgentRunner
-import ai.strawberry.ui.AssistSession
-import ai.strawberry.ui.ChatViewModel
-import ai.strawberry.ui.FeedItem
+import ai.strawberry.ui.chat.AgentRunner
+import ai.strawberry.ui.chat.AssistSession
+import ai.strawberry.ui.chat.ChatViewModel
+import ai.strawberry.ui.chat.FeedItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

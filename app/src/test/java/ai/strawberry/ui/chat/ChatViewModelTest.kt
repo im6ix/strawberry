@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.AgentLoop

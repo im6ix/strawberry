@@ -1,8 +1,9 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.assist
 
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AndroidWebViewEngine
+import ai.strawberry.ui.chat.AssistSession
 import kotlinx.coroutines.flow.StateFlow
 
 /** Adapter from the view model's narrow AssistSession seam to the real coordinator. */

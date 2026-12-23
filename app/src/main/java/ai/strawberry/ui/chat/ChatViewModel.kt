@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.LoopEvent
@@ -8,6 +8,7 @@ import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
+import ai.strawberry.ui.common.ImageStore
 import android.os.SystemClock
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope

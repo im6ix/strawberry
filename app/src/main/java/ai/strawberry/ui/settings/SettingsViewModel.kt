@@ -1,9 +1,10 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.settings
 
 import ai.strawberry.AppPrefs
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
+import ai.strawberry.ui.common.ImageStore
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope

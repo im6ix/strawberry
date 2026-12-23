@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.home
 
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.theme.StrawberryTheme

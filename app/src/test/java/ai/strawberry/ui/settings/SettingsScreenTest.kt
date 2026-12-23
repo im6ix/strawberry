@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.settings
 
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.ModelInfo

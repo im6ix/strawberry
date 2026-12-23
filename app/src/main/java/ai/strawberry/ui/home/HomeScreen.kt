@@ -1,6 +1,10 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.home
 
 import ai.strawberry.store.ChatSummary
+import ai.strawberry.ui.common.plainText
+import ai.strawberry.ui.common.relativeTime
+import ai.strawberry.ui.components.Avatar
+import ai.strawberry.ui.components.SectionLabel
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +45,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /** Home: wordmark, new chat, recent chats, account bar. Re-reads history on every entry. */
 @Composable
@@ -85,11 +88,7 @@ fun HomeScreen(
             }
         }
         Spacer(Modifier.height(28.dp))
-        Text(
-            text = "RECENT CHATS",
-            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.6.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SectionLabel("RECENT CHATS")
         Spacer(Modifier.height(14.dp))
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -198,19 +197,7 @@ private fun AccountBar(displayName: String, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = name.take(1).uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
+            Avatar(name)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(

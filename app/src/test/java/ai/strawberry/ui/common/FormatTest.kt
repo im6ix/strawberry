@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.common
 
 import java.time.Instant
 import java.util.Locale

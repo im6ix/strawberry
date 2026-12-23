@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.common
 
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -29,17 +29,6 @@ private fun Calendar.isSameDayAs(other: Calendar): Boolean =
     get(Calendar.ERA) == other.get(Calendar.ERA) &&
         get(Calendar.YEAR) == other.get(Calendar.YEAR) &&
         get(Calendar.DAY_OF_YEAR) == other.get(Calendar.DAY_OF_YEAR)
-
-/** Clock label used by the in-chat separators, e.g. 8:19PM. */
-fun clockTime(time: Long): String =
-    SimpleDateFormat("h:mma", Locale.US).format(Date(time)).replace("AM", "AM").replace("PM", "PM")
-
-/** Compact token counts: 999 / 12.4k / 1.05M. */
-fun formatCount(value: Long): String = when {
-    value < 1_000 -> value.toString()
-    value < 1_000_000 -> String.format(Locale.US, "%.1fk", value / 1_000.0)
-    else -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
-}
 
 /** Compact host label for a URL; blank values render as about:blank. */
 fun hostOf(url: String): String {

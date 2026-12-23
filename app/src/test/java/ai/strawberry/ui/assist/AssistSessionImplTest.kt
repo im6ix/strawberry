@@ -1,4 +1,4 @@
-package ai.strawberry.ui
+package ai.strawberry.ui.assist
 
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.assist.AssistRequest
