@@ -72,6 +72,7 @@ class FullRunTest {
         override val pending: StateFlow<AssistRequest?> = MutableStateFlow(null)
         override suspend fun request(url: String): Boolean = false
         override fun onAssistTapped() = Unit
+        override fun continueAfterHuman() = Unit
         override fun cancel() = Unit
     }
 

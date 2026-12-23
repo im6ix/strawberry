@@ -577,6 +577,8 @@ class ChatScreenTest {
             tapped++
         }
 
+        override fun continueAfterHuman() = Unit
+
         override fun cancel() = Unit
     }
 }

@@ -247,8 +247,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onBack = { screen = Screen.Chat },
                                 url = assistRequest?.url.orEmpty(),
-                                // Retry the existing visible load; the coordinator owns detection.
-                                onContinue = { coordinator.onAssistTapped() },
+                                // The human says they finished: resume the waiting run now.
+                                onContinue = { chatViewModel.continueAfterHuman() },
                             )
                         } else {
                             // A manual overlay owns the single shared WebView for this frame.

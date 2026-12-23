@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -105,6 +106,25 @@ class AssistCoordinatorTest {
 
         assertEquals(false, returned)
         assertTrue("in-flight page load should be cancelled", engine.cancelled)
+        assertNull(coordinator.request.value)
+    }
+
+    @Test
+    fun `Continue resumes the waiting run while the visible load is still polling`() = runBlocking {
+        val engine = engine().apply { gate = CompletableDeferred() }
+        val coordinator = AssistCoordinator(engine, this)
+
+        var returned: Boolean? = null
+        val waiter = launch { returned = coordinator.request(url) }
+        coordinator.request.first { it != null }
+        yield()
+        assertEquals(listOf(url to true), engine.loads)
+
+        coordinator.resume(cleared = true)
+        withTimeout(2_000) { waiter.join() }
+
+        assertEquals(true, returned)
+        assertTrue("the polling visible load must be cancelled so the run can reload", engine.cancelled)
         assertNull(coordinator.request.value)
     }
 

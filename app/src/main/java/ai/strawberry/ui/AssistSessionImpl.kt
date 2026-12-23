@@ -15,6 +15,8 @@ class AssistSessionImpl(
 
     override fun onAssistTapped() = coordinator.onAssistTapped()
 
+    override fun continueAfterHuman() = coordinator.resume(cleared = true)
+
     override fun cancel() = coordinator.cancel()
 
     override suspend fun request(url: String): Boolean = coordinator.request(url)

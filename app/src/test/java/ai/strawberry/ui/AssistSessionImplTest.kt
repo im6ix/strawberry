@@ -5,6 +5,7 @@ import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.browse.WebViewResult
+import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,9 +13,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,10 +39,16 @@ class AssistSessionImplTest {
     private class GatedEngine : AndroidWebViewEngine(RuntimeEnvironment.getApplication()) {
         var nextGate = CompletableDeferred<WebViewResult>()
         var loads = 0
+        var cancelled = false
 
         override suspend fun load(url: String, visible: Boolean): WebViewResult {
             loads++
-            return nextGate.await()
+            return try {
+                nextGate.await()
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
         }
     }
 
@@ -62,6 +71,23 @@ class AssistSessionImplTest {
         job.join()
 
         assertEquals(false, result)
+        assertNull(session.pending.value)
+    }
+
+    @Test
+    fun `continue returns to the waiting run while the visible load is still active`() = runBlocking {
+        val (session, engine) = session()
+        var result: Boolean? = null
+
+        val job = launch(Dispatchers.Unconfined) { result = session.request(url) }
+        assertEquals(AssistRequest(url), session.pending.value)
+        assertEquals(1, engine.loads)
+
+        session.continueAfterHuman()
+        withTimeout(2_000) { job.join() }
+
+        assertEquals(true, result)
+        assertTrue("the polling visible load must be cancelled", engine.cancelled)
         assertNull(session.pending.value)
     }
 

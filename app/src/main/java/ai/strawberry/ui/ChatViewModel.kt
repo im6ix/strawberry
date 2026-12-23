@@ -36,6 +36,7 @@ fun interface AgentRunner {
 interface AssistSession : AssistGateway {
     val pending: StateFlow<AssistRequest?>
     fun onAssistTapped()
+    fun continueAfterHuman()
     fun cancel()
 }
 
@@ -337,6 +338,9 @@ class ChatViewModel(
     }
 
     fun onAssistTapped() = assist.onAssistTapped()
+
+    /** The human tapped Continue on the paused screen: resume the waiting run now. */
+    fun continueAfterHuman() = assist.continueAfterHuman()
 
     private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
         is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)

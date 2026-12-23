@@ -845,6 +845,10 @@ class ChatViewModelTest {
             waiter?.complete(true)
         }
 
+        override fun continueAfterHuman() {
+            waiter?.complete(true)
+        }
+
         override fun cancel() {
             waiter?.complete(false)
         }
