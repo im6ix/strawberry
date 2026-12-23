@@ -40,6 +40,18 @@ Out of scope for this design/phase:
 - Multi-device sync, laptop coordination, credential vault, or OAuth-connected app integrations.
 - Changing existing web browsing behavior, CAPTCHA assist flow, or schedule report/monitor semantics other than making them agent-owned.
 
+## Phased delivery
+
+Implementation is split into separate phase plans under `docs/superpowers/plans/`, built and reviewed one at a time; each phase builds on the previous one. Each phase has its own plan file and is not mixed with later phases.
+
+1. **Core agents & subagents** — agent records, seeded Strawberry, direct threads, group chats, auto-router, mentions/delegation turn chains, team directory, limits, migration. No memory, compaction, approvals, spawning, schedules rework, or calendar.
+2. **Context & recall** — budgeted prompt assembly, rolling thread summaries/compaction, text recall tools (`search_history`, `list_threads`, `open_thread`).
+3. **Approvals & permissions** — approval cards/notifications, `ask_user`, policy gates and per-agent grants, checkpointed pause/resume, expiry and background continuation.
+4. **Strawberry supervisor & spawning** — supervisor prompt, lazy detection of a needed specialist in the default chat, `spawn_agent` approval flow creating the helper's main thread and initial job.
+5. **Memory & learning sweep** — shared and per-agent memory injection, `remember`, passive learning notes, Strawberry's periodic consolidation sweep.
+6. **Schedules, background & calendar** — agent-owned schedules through the orchestration runtime, background approvals/resume, calendar read/write tools with permission gating and color fallback.
+7. **UI polish & remaining surfaces** — memory view/edit, agent/group management, full visual/accessibility pass. Earlier phases carry only the minimal functional UI they need.
+
 ## Agents and identity
 
 Each agent stores:
