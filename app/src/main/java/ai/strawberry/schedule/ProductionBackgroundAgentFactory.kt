@@ -18,6 +18,8 @@ import ai.strawberry.net.ChatModel
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.ChatStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleRecordObservationTool
@@ -49,12 +51,13 @@ class ProductionBackgroundAgentFactory(
     private val webEngineFactory: () -> AndroidWebViewEngine = {
         AndroidWebViewEngine(context.applicationContext)
     },
+    private val agentStore: AgentStore? = null,
+    private val chatStore: ChatStore? = null,
 ) : BackgroundAgentFactory {
 
     private val appContext = context.applicationContext
 
     override fun create(schedule: Schedule, run: ScheduleRun, baseline: Observation?): BackgroundAgent {
-        val modelId = schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
         val apiKey = secure.apiKey().orEmpty()
         if (apiKey.isBlank()) throw IllegalStateException("No API key is saved.")
 
@@ -82,17 +85,34 @@ class ProductionBackgroundAgentFactory(
             ),
         )
         val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
+        val owner = chatStore?.threadOwnerAgentId(schedule.chatId)
+            ?: runCatching { agentStore?.strawberry()?.id }.getOrNull()
+            ?: runCatching { chatStore?.strawberryAgentId() }.getOrNull()
+        val agent = owner?.let { agentStore?.get(it) }
+        val modelId = agent?.modelId?.takeIf { it.isNotBlank() }
+            ?: schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
+        val team = agent?.let { current -> agentStore?.directory(current.id) }.orEmpty()
+        val now = clock.instant().atZone(zone)
+        val prompt = if (agent != null) {
+            // Scheduled runs stay on the compatibility loop in this phase, so the prompt must
+            // not advertise the turn-chain delegate tool that this registry does not expose.
+            SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
+        } else {
+            SystemPrompt.text(now)
+        }
         val loop = AgentLoop(
             client = client,
             registry = registry,
             cache = cache,
-            systemPrompt = SystemPrompt.text(clock.instant().atZone(zone)),
+            systemPrompt = prompt,
             runInfo = {
                 RunInfo(
                     chatId = schedule.chatId,
                     modelId = modelId,
                     scheduleRun = ScheduleRunContext(schedule.id, run.id),
                     clock = clock,
+                    agentId = agent?.id ?: owner,
+                    threadId = schedule.chatId,
                 )
             },
         )

@@ -59,23 +59,49 @@ import androidx.compose.ui.unit.dp
 
 /** One completed assistant answer, rendered as Markdown inside a left-aligned bubble. */
 @Composable
-internal fun AssistantMessageRow(content: String) {
+internal fun AssistantMessageRow(content: String, speaker: String? = null) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
     ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 340.dp)
-                .testTag("assistant-message"),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            MarkdownText(
-                content,
-                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+        Column {
+            if (!speaker.isNullOrBlank()) {
+                Text(
+                    text = speaker,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 340.dp)
+                    .testTag("assistant-message"),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                MarkdownText(
+                    content,
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
+    }
+}
+
+/** A quiet centered runtime notice (router fallback, limit reached). */
+@Composable
+internal fun SystemNoticeRow(content: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("system-notice"),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = content,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
     }
 }
 

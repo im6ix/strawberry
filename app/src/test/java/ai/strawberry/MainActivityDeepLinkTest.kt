@@ -33,6 +33,22 @@ class MainActivityDeepLinkTest {
     }
 
     @Test
+    fun `fresh launch without history opens Strawberry default chat`() {
+        val strawberry = app.container.agentStore.strawberry()
+        val main = app.container.chatStore.mainThread(strawberry.id)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val state = activity.chatViewModel().state.value
+            assertEquals(main.id, state.chatId)
+            assertEquals("Strawberry", state.agentName)
+            assertEquals("Strawberry", state.threadTitle)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun `cold start intent opens the bound chat`() {
         val chatId = seedChat()
         val intent = Intent(app, MainActivity::class.java)

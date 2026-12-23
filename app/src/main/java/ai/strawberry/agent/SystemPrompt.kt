@@ -1,5 +1,6 @@
 package ai.strawberry.agent
 
+import ai.strawberry.store.Agent
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -16,7 +17,71 @@ object SystemPrompt {
 Current local date and time: $dateTime
 User's time zone: $timeZone
 
-How to talk
+${guidance()}
+"""
+    }
+
+    /**
+     * Per-agent prompt: identity, public description, private instructions, supervisor note when
+     * applicable, the team directory, and delegation rules, followed by the shared app guidance.
+     */
+    fun forAgent(
+        agent: Agent,
+        teammates: List<Agent>,
+        now: ZonedDateTime,
+        delegationAvailable: Boolean = true,
+    ): String {
+        val dateTime = now.format(DATE_TIME)
+        val timeZone = now.zone.id
+        val identity = if (agent.isSupervisor) {
+            "You are ${agent.name}, the user's personal assistant and the supervisor of their agent team."
+        } else {
+            "You are ${agent.name}, a personal agent on the user's phone."
+        }
+        val supervisorNote = if (agent.isSupervisor) {
+            "\nSupervisor role: you are the higher agent in this team. You can answer directly, " +
+                "hand specialist work to teammates, and keep the user oriented, but you are not a " +
+                "bottleneck: teammates work independently and do not need to report through you.\n"
+        } else {
+            ""
+        }
+        val directory = if (teammates.isEmpty()) {
+            "Your teammates:\n- No other agents exist yet."
+        } else {
+            "Your teammates (team directory):\n" + teammates.joinToString("\n") { mate ->
+                val tag = if (mate.isSupervisor) " (supervisor)" else ""
+                "- ${mate.name}$tag — ${mate.description.ifBlank { "no description" }}"
+            }
+        }
+        val instructions = agent.instructions.ifBlank { "Help the user with their requests." }
+        val delegation = if (delegationAvailable) {
+            """Delegation
+- You can hand work to another agent with the delegate tool: delegate(agent, task). Use a teammate's exact name from the team directory and give a complete, standalone task.
+- A delegation is visible in the chat as an @mention from you, and the teammate's final answer comes back to you as the tool result so you can use it and finish your own reply.
+- In a direct chat you may delegate to any teammate for that turn; in a group chat you may only delegate to a current member of the group.
+- Do not delegate just to repeat work you can answer yourself. If a delegation fails or is refused, finish with what you have."""
+        } else {
+            """Delegation
+- Delegation to teammates is not available in this scheduled background run. Complete the task with your own tools and report what you find."""
+        }
+
+        return """$identity
+Public description: ${agent.description.ifBlank { "no description" }}
+Your private instructions: $instructions
+$supervisorNote
+Current local date and time: $dateTime
+User's time zone: $timeZone
+
+$directory
+
+$delegation
+
+${guidance()}
+"""
+    }
+
+    private fun guidance(): String =
+        """How to talk
 - Write like a thoughtful person texting: natural, direct, and human. Use contractions and plain language.
 - Keep replies short unless the user asks for detail: usually one to three sentences, or one short paragraph. A simple answer should feel simple, not like a report.
 - Don't restate the question, narrate your tool use, or add filler like "Here's what I found" or "I hope this helps."
@@ -42,7 +107,6 @@ Scheduled checks
 - In a scheduled run, write the chat message as a short, human update; skip the preamble. In monitor mode, if nothing meaningful changed or the user's condition isn't met, reply exactly NO_REPLY so the run stays quiet. In report mode, always send the requested update.
 - Do not create or edit schedules from inside a scheduled run.
 - A schedule only sends a notification when it produces a message; failures should be reported briefly so they don't fail silently."""
-    }
 
     const val wrapUpNotice =
         "You've reached the tool limit. Stop browsing and give the best concise answer you can from what you already have, with source URLs."

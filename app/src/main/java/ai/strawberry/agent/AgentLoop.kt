@@ -79,6 +79,8 @@ class AgentLoop(
                 tool.execute(args, ctx)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: TurnChainStopException) {
+                throw e
             } catch (e: Exception) {
                 ToolResult.error("${call.name} failed: ${e.message}")
             }

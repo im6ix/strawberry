@@ -77,6 +77,9 @@ class ChatViewModelTest {
         defaultModel = defaultModel,
     )
 
+    private fun strawberryId(): Long =
+        ChatStore(RuntimeEnvironment.getApplication()).strawberryAgentId()
+
     @Test
     fun `loop events map to feed items in order`() {
         val assist = FakeAssist()
@@ -140,7 +143,13 @@ class ChatViewModelTest {
         gate.complete(Unit)
         val state = vm.await { it.answer == "Final answer." && !it.isRunning }
         assertEquals("Final answer.", state.answer)
-        assertEquals(listOf(StoredMessage("user", "find it"), StoredMessage("assistant", "Final answer.")), state.transcript)
+        assertEquals(
+            listOf(
+                StoredMessage("user", "find it"),
+                StoredMessage("assistant", "Final answer.", senderAgentId = strawberryId()),
+            ),
+            state.transcript,
+        )
     }
 
     @Test
@@ -428,7 +437,10 @@ class ChatViewModelTest {
         assertEquals(emptyList<StoredMessage>(), finished.transcript)
         assertEquals("", finished.answer)
         assertEquals(
-            listOf(StoredMessage("user", "old question"), StoredMessage("assistant", "old answer")),
+            listOf(
+                StoredMessage("user", "old question"),
+                StoredMessage("assistant", "old answer", senderAgentId = store.strawberryAgentId()),
+            ),
             store.messages(oldChat),
         )
 
@@ -471,7 +483,10 @@ class ChatViewModelTest {
         assertEquals(emptyList<FeedItem>(), state.feed)
         assertEquals(emptyList<StoredMessage>(), state.transcript)
         assertEquals(
-            listOf(StoredMessage("user", "question A"), StoredMessage("assistant", "A answer")),
+            listOf(
+                StoredMessage("user", "question A"),
+                StoredMessage("assistant", "A answer", senderAgentId = store.strawberryAgentId()),
+            ),
             store.messages(chatA),
         )
         assertEquals(emptyList<StoredMessage>(), store.messages(chatB))
@@ -502,7 +517,7 @@ class ChatViewModelTest {
         assertEquals(
             listOf(
                 StoredMessage("user", "describe this", file.absolutePath, "image/jpeg"),
-                StoredMessage("assistant", "seen"),
+                StoredMessage("assistant", "seen", senderAgentId = store.strawberryAgentId()),
             ),
             store.messages(chat),
         )

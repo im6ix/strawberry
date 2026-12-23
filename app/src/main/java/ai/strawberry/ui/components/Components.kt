@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,11 +63,12 @@ internal fun CircleIconButton(
     }
 }
 
-/** Shared 64dp screen header: back control, centered title, optional trailing actions. */
+/** Shared 64dp screen header: back control, centered title (with optional caption), trailing actions. */
 @Composable
 internal fun ScreenHeader(
     title: String,
     onBack: () -> Unit,
+    subtitle: String? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Box(
@@ -81,12 +83,25 @@ internal fun ScreenHeader(
             onClick = onBack,
             modifier = Modifier.align(Alignment.CenterStart),
         )
-        Text(
-            text = title,
+        Column(
             modifier = Modifier.align(Alignment.Center),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,

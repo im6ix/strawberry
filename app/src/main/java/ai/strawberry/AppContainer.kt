@@ -15,6 +15,7 @@ import ai.strawberry.schedule.WorkManagerScheduleScheduler
 import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.KeystoreKeyProvider
 import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
 import ai.strawberry.tools.ScheduleCancelTool
@@ -44,6 +45,7 @@ class AppContainer(
         appContext.getSharedPreferences(AppPrefs.FILE, Context.MODE_PRIVATE)
     val secure: SecurePrefs = SecurePrefs(prefs, keyProvider)
     val chatStore: ChatStore = ChatStore(appContext)
+    val agentStore: AgentStore = AgentStore(appContext)
     val scheduleStore: ScheduleStore = ScheduleStore(appContext)
     val chatEvents: ChatEvents = ChatEvents()
     val presence: AppPresence = AppPresence()
@@ -78,6 +80,8 @@ class AppContainer(
                 modelFactory = modelFactory ?: { key, session ->
                     GoApiClient(GO_API_ENDPOINT, key, session)
                 },
+                agentStore = agentStore,
+                chatStore = chatStore,
             ),
             clock = this.clock,
         )

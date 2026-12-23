@@ -1,13 +1,20 @@
 package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
+import ai.strawberry.agent.AgentDeriver
+import ai.strawberry.agent.DerivedAgent
 import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
+import ai.strawberry.store.Agent
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.AgentThread
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
+import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
 import android.os.SystemClock
 import kotlin.coroutines.cancellation.CancellationException
@@ -72,11 +79,23 @@ data class ChatUiState(
     val runStartedAt: Long = 0L,
     /** Set while the agent drives the shared browser; MainActivity auto-opens the tab over the app. */
     val interactUrl: String? = null,
+    val agentId: Long? = null,
+    val agentName: String = "",
+    val agentEmoji: String = "",
+    val agentColor: String = "",
+    val threadTitle: String = "",
+    val isGroup: Boolean = false,
+    val groupMemberNames: List<String> = emptyList(),
+    val speakerNames: Map<Long, String> = emptyMap(),
+    val pendingNewAgent: Boolean = false,
 )
 
 /**
  * Owns at most one agent run. [newRunner] is called once per [send]; it must build a fresh
  * AgentLoop with a fresh PageCache (cache is per-run state, never session state).
+ *
+ * When [agents] and [newTurnChain] are supplied, sends run through the multi-agent
+ * [TurnChainRunner]; otherwise the original single-run path is preserved for lightweight hosts.
  */
 class ChatViewModel(
     private val store: ChatStore,
@@ -84,6 +103,9 @@ class ChatViewModel(
     private val assist: AssistSession,
     private val scope: CoroutineScope = MainScope(),
     private val defaultModel: () -> String = { ModelCatalog.defaultId },
+    private val agents: AgentStore? = null,
+    private val newTurnChain: ((AssistGateway) -> TurnChainRunner)? = null,
+    private val deriveAgent: (suspend (String) -> DerivedAgent)? = null,
 ) {
 
     private val _state = MutableStateFlow(ChatUiState(modelId = defaultModel()))
@@ -121,14 +143,28 @@ class ChatViewModel(
                         answer = "",
                         feed = emptyList(),
                         interactUrl = null,
+                        pendingNewAgent = false,
+                        agentId = null,
+                        agentName = "",
+                        agentEmoji = "",
+                        agentColor = "",
+                        threadTitle = "",
+                        isGroup = false,
+                        groupMemberNames = emptyList(),
                     )
                 }
             }
             return
         }
+        val meta = metadataFor(store.thread(chatId))
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
-            _state.update { it.copy(transcript = store.messages(chatId)) }
+            _state.update {
+                it.copy(
+                    transcript = store.messages(chatId),
+                    speakerNames = meta.speakerNames,
+                )
+            }
             return
         }
         this.chatId = chatId
@@ -139,6 +175,15 @@ class ChatViewModel(
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
+                pendingNewAgent = false,
+                agentId = meta.agentId,
+                agentName = meta.agentName,
+                agentEmoji = meta.agentEmoji,
+                agentColor = meta.agentColor,
+                threadTitle = meta.threadTitle,
+                isGroup = meta.isGroup,
+                groupMemberNames = meta.groupMemberNames,
+                speakerNames = meta.speakerNames,
             )
         }
     }
@@ -146,7 +191,20 @@ class ChatViewModel(
     /** Refreshes the visible transcript from SQLite when a background run updated this chat. */
     fun refreshFromStore(chatId: Long) {
         if (this.chatId != chatId) return
-        _state.update { it.copy(transcript = store.messages(chatId)) }
+        val meta = metadataFor(store.thread(chatId))
+        _state.update {
+            it.copy(
+                transcript = store.messages(chatId),
+                agentId = meta.agentId,
+                agentName = meta.agentName,
+                agentEmoji = meta.agentEmoji,
+                agentColor = meta.agentColor,
+                threadTitle = meta.threadTitle,
+                isGroup = meta.isGroup,
+                groupMemberNames = meta.groupMemberNames,
+                speakerNames = meta.speakerNames,
+            )
+        }
     }
 
     /** Starts a fresh chat from the stored default model without touching a run already in flight. */
@@ -160,7 +218,60 @@ class ChatViewModel(
                 feed = emptyList(),
                 interactUrl = null,
                 modelId = defaultModel(),
+                pendingNewAgent = false,
+                agentId = null,
+                agentName = "",
+                agentEmoji = "",
+                agentColor = "",
+                threadTitle = "",
+                isGroup = false,
+                groupMemberNames = emptyList(),
             )
+        }
+    }
+
+    /** Prepares a fresh composer whose first message creates a new agent and its main thread. */
+    fun startNewAgent() {
+        chatId = null
+        _state.update {
+            it.copy(
+                chatId = null,
+                transcript = emptyList(),
+                answer = "",
+                feed = emptyList(),
+                interactUrl = null,
+                modelId = defaultModel(),
+                pendingNewAgent = true,
+                agentId = null,
+                agentName = "",
+                agentEmoji = "",
+                agentColor = "",
+                threadTitle = "",
+                isGroup = false,
+                groupMemberNames = emptyList(),
+            )
+        }
+    }
+
+    /** From a direct agent chat: creates another direct thread for the same speaking agent. */
+    fun newDirectThreadForCurrentAgent() {
+        val agentStore = agents
+        if (agentStore == null) {
+            newChat()
+            return
+        }
+        val current = _state.value
+        val currentThread = current.chatId?.let { store.thread(it) }
+        val ownerId = current.agentId
+            ?: currentThread?.takeIf { it.kind == ThreadKind.DIRECT }?.ownerAgentId
+        if (ownerId != null) {
+            val thread = store.newThread(ownerId)
+            open(thread.id)
+        } else {
+            // Group threads have no owner: return to Strawberry's default chat instead of
+            // creating an extra direct thread for it.
+            val strawberry = agentStore.strawberry()
+            open(store.mainThread(strawberry.id).id)
         }
     }
 
@@ -174,11 +285,20 @@ class ChatViewModel(
         runGeneration++
         chatId = null
         store.clearAll()
-        _state.update { ChatUiState(modelId = it.modelId) }
+        _state.update {
+            ChatUiState(
+                modelId = it.modelId,
+                speakerNames = metadataFor(null).speakerNames,
+            )
+        }
     }
 
     fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()) {
         if (job?.isActive == true) return
+        if (agents != null && newTurnChain != null) {
+            sendThroughTurnChain(prompt, attachments)
+            return
+        }
         val chat = chatId?.takeIf { store.chatExists(it) } ?: store.newChat().also { chatId = it }
         val history = store.messages(chat)
             .filter { it.role == "user" || it.role == "assistant" }
@@ -224,14 +344,20 @@ class ChatViewModel(
                 }
                 completed = true
                 if (generation == runGeneration) {
-                    store.saveMessage(chat, "assistant", answer)
+                    val sender = store.threadOwnerAgentId(chat)
+                        ?: runCatching { store.strawberryAgentId() }.getOrNull()
+                    store.saveAgentMessage(chat, sender, "assistant", answer)
                     _state.update {
                         if (chatId == chat) {
                             it.copy(
                                 isRunning = false,
                                 runStartedAt = 0L,
                                 answer = answer,
-                                transcript = it.transcript + StoredMessage("assistant", answer),
+                                transcript = it.transcript + StoredMessage(
+                                    role = "assistant",
+                                    content = answer,
+                                    senderAgentId = sender,
+                                ),
                             )
                         } else {
                             it.copy(isRunning = false, runStartedAt = 0L)
@@ -262,6 +388,181 @@ class ChatViewModel(
                             isRunning = false,
                             runStartedAt = 0L,
                             feed = if (chatId == chat) it.feed + FeedItem.Aborted else it.feed,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendThroughTurnChain(prompt: String, attachments: List<StoredAttachment>) {
+        val agentStore = agents ?: return
+        val chainFactory = newTurnChain ?: return
+        val generation = ++runGeneration
+        val first = attachments.firstOrNull()
+        _state.update {
+            it.copy(
+                isRunning = true,
+                answer = "",
+                feed = emptyList(),
+                interactUrl = null,
+                runStartedAt = SystemClock.elapsedRealtime(),
+            )
+        }
+
+        job = scope.launch {
+            var targetChat: Long? = null
+            var lastTool = "tool"
+            var completed = false
+            try {
+                val pendingNew = _state.value.pendingNewAgent
+                if (pendingNew) {
+                    val derived = try {
+                        deriveAgent?.invoke(prompt) ?: AgentDeriver.fallback(prompt)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        AgentDeriver.fallback(prompt)
+                    }
+                    val created = agentStore.create(
+                        name = derived.name,
+                        description = derived.description,
+                        instructions = derived.instructions,
+                        avatarEmoji = derived.avatarEmoji,
+                        avatarColor = derived.avatarColor,
+                        modelId = derived.modelId,
+                    )
+                    val main = store.createMainThread(created.id)
+                    targetChat = main.id
+                    if (generation == runGeneration) {
+                        chatId = main.id
+                        val meta = metadataFor(main)
+                        _state.update {
+                            it.copy(
+                                chatId = main.id,
+                                pendingNewAgent = false,
+                                agentId = meta.agentId,
+                                agentName = meta.agentName,
+                                agentEmoji = meta.agentEmoji,
+                                agentColor = meta.agentColor,
+                                threadTitle = meta.threadTitle,
+                                isGroup = false,
+                                groupMemberNames = emptyList(),
+                                speakerNames = meta.speakerNames,
+                                transcript = emptyList(),
+                            )
+                        }
+                    }
+                } else {
+                    val existing = chatId?.takeIf { store.threadExists(it) }
+                    val chat = existing ?: run {
+                        val strawberryId = agentStore.strawberry().id
+                        val thread = store.mainThread(strawberryId)
+                        chatId = thread.id
+                        thread.id
+                    }
+                    targetChat = chat
+                    val meta = metadataFor(store.thread(chat))
+                    if (generation == runGeneration) {
+                        _state.update {
+                            it.copy(
+                                chatId = chat,
+                                pendingNewAgent = false,
+                                agentId = meta.agentId,
+                                agentName = meta.agentName,
+                                agentEmoji = meta.agentEmoji,
+                                agentColor = meta.agentColor,
+                                threadTitle = meta.threadTitle,
+                                isGroup = meta.isGroup,
+                                groupMemberNames = meta.groupMemberNames,
+                                speakerNames = meta.speakerNames,
+                            )
+                        }
+                    }
+                }
+
+                val chat = targetChat ?: return@launch
+                store.saveMessage(chat, "user", prompt, first?.path, first?.mime)
+                if (generation == runGeneration) {
+                    _state.update {
+                        it.copy(
+                            chatId = chat,
+                            transcript = store.messages(chat),
+                            speakerNames = metadataFor(store.thread(chat)).speakerNames,
+                        )
+                    }
+                }
+
+                val chain = chainFactory(assist)
+                val result = chain.run(
+                    threadId = chat,
+                    prompt = prompt,
+                    attachmentPath = first?.path,
+                    attachmentMime = first?.mime,
+                    saveUserMessage = false,
+                ) { event ->
+                    if (isActive && chatId == chat) {
+                        if (event is LoopEvent.ToolStarted) lastTool = event.name
+                        _state.update { it.withEvent(event, lastTool) }
+                    }
+                }
+                completed = true
+                if (generation == runGeneration) {
+                    val meta = metadataFor(store.thread(chat))
+                    val answer = result.answers.lastOrNull()?.content.orEmpty()
+                    _state.update { current ->
+                        if (chatId == chat) {
+                            current.copy(
+                                isRunning = false,
+                                runStartedAt = 0L,
+                                answer = answer,
+                                transcript = store.messages(chat),
+                                speakerNames = meta.speakerNames,
+                                agentId = meta.agentId,
+                                agentName = meta.agentName,
+                                agentEmoji = meta.agentEmoji,
+                                agentColor = meta.agentColor,
+                                threadTitle = meta.threadTitle,
+                                isGroup = meta.isGroup,
+                                groupMemberNames = meta.groupMemberNames,
+                            )
+                        } else {
+                            current.copy(isRunning = false, runStartedAt = 0L)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                completed = true
+                if (generation == runGeneration) {
+                    val chat = targetChat
+                    _state.update { current ->
+                        val transcript = if (chat != null && chatId == chat) {
+                            store.messages(chat)
+                        } else {
+                            current.transcript
+                        }
+                        current.copy(
+                            isRunning = false,
+                            runStartedAt = 0L,
+                            transcript = transcript,
+                            feed = if (chat != null && chatId == chat) {
+                                current.feed + FeedItem.Failed(e.message ?: "run failed")
+                            } else {
+                                current.feed
+                            },
+                        )
+                    }
+                }
+            } finally {
+                if (!completed && generation == runGeneration && _state.value.isRunning) {
+                    val chat = targetChat
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            runStartedAt = 0L,
+                            feed = if (chat != null && chatId == chat) it.feed + FeedItem.Aborted else it.feed,
                         )
                     }
                 }
@@ -342,6 +643,46 @@ class ChatViewModel(
 
     /** The human tapped Continue on the paused screen: resume the waiting run now. */
     fun continueAfterHuman() = assist.continueAfterHuman()
+
+    private data class ThreadMeta(
+        val agentId: Long? = null,
+        val agentName: String = "",
+        val agentEmoji: String = "",
+        val agentColor: String = "",
+        val threadTitle: String = "",
+        val isGroup: Boolean = false,
+        val groupMemberNames: List<String> = emptyList(),
+        val speakerNames: Map<Long, String> = emptyMap(),
+    )
+
+    private fun metadataFor(thread: AgentThread?): ThreadMeta {
+        val all = agents?.list().orEmpty()
+        val speakerNames = all.associate { it.id to it.name }
+        if (thread == null) return ThreadMeta(speakerNames = speakerNames)
+        if (thread.kind == ThreadKind.GROUP) {
+            val members = store.members(thread.id).mapNotNull { id -> all.firstOrNull { it.id == id } }
+            val names = members.map { it.name }.ifEmpty {
+                store.members(thread.id).map { "Agent $it" }
+            }
+            return ThreadMeta(
+                threadTitle = thread.title,
+                isGroup = true,
+                groupMemberNames = names,
+                speakerNames = speakerNames,
+            )
+        }
+        val owner: Agent? = thread.ownerAgentId?.let { id -> all.firstOrNull { it.id == id } }
+            ?: thread.ownerAgentId?.let { runCatching { agents?.get(it) }.getOrNull() }
+        return ThreadMeta(
+            agentId = owner?.id ?: thread.ownerAgentId,
+            agentName = owner?.name.orEmpty(),
+            agentEmoji = owner?.avatarEmoji.orEmpty(),
+            agentColor = owner?.avatarColor.orEmpty(),
+            threadTitle = thread.title,
+            isGroup = false,
+            speakerNames = speakerNames,
+        )
+    }
 
     private fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
         is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)

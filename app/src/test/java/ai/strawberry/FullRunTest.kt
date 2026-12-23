@@ -132,7 +132,7 @@ class FullRunTest {
         assertEquals(
             listOf(
                 StoredMessage("user", "find strawberry season"),
-                StoredMessage("assistant", "Hello world"),
+                StoredMessage("assistant", "Hello world", senderAgentId = store.strawberryAgentId()),
             ),
             store.messages(chat.id),
         )

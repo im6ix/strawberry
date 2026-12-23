@@ -23,6 +23,9 @@ data class RunInfo(
     val modelId: String? = null,
     val scheduleRun: ScheduleRunContext? = null,
     val clock: Clock = Clock.systemDefaultZone(),
+    val agentId: Long? = null,
+    val threadId: Long? = null,
+    val delegate: (suspend (String, String) -> ToolResult)? = null,
 )
 
 class RunContext(

@@ -1,5 +1,6 @@
 package ai.strawberry.ui.home
 
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.theme.StrawberryTheme
 import android.content.Context
@@ -22,7 +23,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "w400dp-h830dp")
 class HomeScreenTest {
 
     @get:Rule
@@ -86,6 +87,28 @@ class HomeScreenTest {
         compose.onNodeWithContentDescription("Open chat: Best mechanical keyboards").performClick()
 
         assertEquals(store.summaries().last().id, opened)
+    }
+
+    @Test
+    fun `home always lists Strawberry default chat and opens its main thread`() {
+        val agents = AgentStore(app)
+        val store = ChatStore(app)
+        val vm = ChatsViewModel(
+            store,
+            scope,
+            app.getSharedPreferences("strawberry", Context.MODE_PRIVATE),
+            agents,
+        )
+        var opened: Long? = null
+        compose.setContent {
+            StrawberryTheme {
+                HomeScreen(vm, onNewChat = {}, onOpenChat = { opened = it }, onSettings = {})
+            }
+        }
+
+        compose.onNodeWithContentDescription("Open chat: Strawberry").assertIsDisplayed().performClick()
+
+        assertEquals(store.mainThread(agents.strawberry().id).id, opened)
     }
 
     @Test

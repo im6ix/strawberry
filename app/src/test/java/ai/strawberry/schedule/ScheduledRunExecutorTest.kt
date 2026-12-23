@@ -2,6 +2,7 @@ package ai.strawberry.schedule
 
 import ai.strawberry.notify.AppPresence
 import ai.strawberry.notify.ScheduleNotifier
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
 import android.Manifest
@@ -589,6 +590,40 @@ class ScheduledRunExecutorTest {
         assertEquals(RunStatus.FAILED, store.latestRun(schedule.id)!!.status)
         assertEquals(expectedNext, store.get(schedule.id)!!.nextRunAt)
         assertEquals(1, enqueueAttempts)
+    }
+
+    @Test
+    fun `scheduled messages are attributed to the owning agent`() {
+        val agents = AgentStore(app)
+        val strawberry = agents.strawberry()
+        val schedule = makeSchedule()
+        val strawberryAgent = RecordingAgent { "Daily digest." }
+        executeAndCollect(input(schedule), executor(RecordingFactory { _, _, _ -> strawberryAgent }))
+        assertEquals(strawberry.id, chatStore.messages(chatId).single().senderAgentId)
+
+        val calendar = agents.create("Calendar", "Tracks events.", "Check exams.")
+        val thread = chatStore.newThread(calendar.id)
+        val agentSchedule = store.create(
+            thread.id,
+            "Exam check",
+            "Check the exam page.",
+            ScheduleKind.RECURRING,
+            "0 9 * * *",
+            null,
+            "UTC",
+            ScheduleMode.REPORT,
+            "model-a",
+            due(),
+            null,
+            now = 100L,
+        )
+        val calendarAgent = RecordingAgent { "Exam update." }
+        executeAndCollect(
+            input(agentSchedule),
+            executor(RecordingFactory { _, _, _ -> calendarAgent }),
+        )
+        assertEquals(calendar.id, chatStore.messages(thread.id).single().senderAgentId)
+        assertEquals("Exam update.", chatStore.messages(thread.id).single().content)
     }
 
     @Test

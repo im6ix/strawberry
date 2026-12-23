@@ -7,6 +7,7 @@ import ai.strawberry.notify.AppPresence
 import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.settings.FakeKeyProvider
 import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
 import android.Manifest
@@ -281,6 +282,68 @@ class ScheduledRunMonitorTest {
         assertEquals(2, all.size)
         assertEquals("NO_REPLY", all[1].content)
         assertEquals(2, shadowOf(manager).allNotifications.size)
+    }
+
+    @Test
+    fun `production factory uses owner agent prompt and model and attributes reply`() {
+        saveKey()
+        val agents = AgentStore(app)
+        val calendar = agents.create(
+            name = "Calendar",
+            description = "Manages events.",
+            instructions = "Track events and report changes.",
+            modelId = "owner-model",
+        )
+        val thread = chatStore.mainThread(calendar.id)
+        val schedule = store.create(
+            chatId = thread.id,
+            title = "Calendar updates",
+            prompt = "Check my calendar for changes.",
+            kind = ScheduleKind.RECURRING,
+            cron = "0 9 * * *",
+            runAt = null,
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "schedule-model",
+            nextRunAt = due,
+            baseline = null,
+            now = 100L,
+        )
+        val model = ScriptedModel(ScriptedModel.Step.Answer("Owner update."))
+        val factory = ProductionBackgroundAgentFactory(
+            context = app,
+            prefs = prefs,
+            secure = secure,
+            scheduleStore = store,
+            clock = clock,
+            zone = utc,
+            modelFactory = { _, _ -> model },
+            agentStore = agents,
+            chatStore = chatStore,
+        )
+        val executor = ScheduledRunExecutor(
+            chatStore = chatStore,
+            scheduleStore = store,
+            scheduler = scheduler,
+            notifier = notifier,
+            chatEvents = events,
+            agentFactory = factory,
+            clock = clock,
+        )
+
+        runBlocking { executor.execute(ScheduleWorkerInput(schedule.id, schedule.revision, due)) }
+
+        val request = model.requests.single()
+        assertEquals("owner-model", request.model)
+        val system = request.messages.first().content
+        assertTrue(system.contains("You are Calendar"))
+        assertTrue(system.contains("Track events and report changes."))
+        assertTrue(system.contains("Strawberry"))
+        assertFalse(system.contains("delegate tool"))
+        val messages = chatStore.messages(thread.id)
+        assertEquals(1, messages.size)
+        assertEquals("Owner update.", messages[0].content)
+        assertEquals(calendar.id, messages[0].senderAgentId)
     }
 
     @Test

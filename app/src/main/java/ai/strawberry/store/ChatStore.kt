@@ -1,9 +1,7 @@
 package ai.strawberry.store
 
 import android.content.ContentValues
-import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 
 /** One persisted message; [attachmentPath] and [attachmentMime] are set only when a file was attached. */
 data class StoredMessage(
@@ -11,9 +9,11 @@ data class StoredMessage(
     val content: String,
     val attachmentPath: String? = null,
     val attachmentMime: String? = null,
+    /** The speaking agent for agent messages; null for user and system messages. */
+    val senderAgentId: Long? = null,
 )
 
-/** One row of the home history list, derived from a chat's messages and never stored itself. */
+/** One row of the home history list, derived from a thread's messages and never stored itself. */
 data class ChatSummary(
     val id: Long,
     val createdAt: Long,
@@ -21,36 +21,255 @@ data class ChatSummary(
     val preview: String,
     val sourceCount: Int,
     val answered: Boolean,
+    val kind: String = "direct",
+    val ownerAgentId: Long? = null,
+    val isMain: Boolean = false,
+    val agentName: String? = null,
+    val agentEmoji: String? = null,
+    val agentColor: String? = null,
+    val memberNames: List<String> = emptyList(),
+    val updatedAt: Long = createdAt,
 )
 
-/** Persists chat transcripts in raw SQLite: one row per message, ordered by insertion. */
-open class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, 2) {
+/** Persists agents' threads and transcripts in raw SQLite, including the v1/v2 migration. */
+open class ChatStore(context: android.content.Context) {
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL)")
-        db.execSQL(
-            "CREATE TABLE messages (" +
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
-                "chat_id INTEGER NOT NULL, " +
-                "role TEXT NOT NULL, " +
-                "content TEXT NOT NULL, " +
-                "attachment_path TEXT, " +
-                "attachment_mime TEXT)",
+    private val helper = ConversationSchema.open(context)
+
+    init {
+        ConversationSchema.ensureSeeded(helper.writableDatabase)
+    }
+
+    val readableDatabase: SQLiteDatabase get() = helper.readableDatabase
+    val writableDatabase: SQLiteDatabase get() = helper.writableDatabase
+
+    fun close() = helper.close()
+
+    fun strawberryAgentId(): Long =
+        ConversationSchema.existingSupervisorId(writableDatabase)
+            ?: error("Strawberry supervisor is not seeded")
+
+    fun ensureStrawberrySeeded() {
+        ConversationSchema.ensureSeeded(writableDatabase)
+    }
+
+    // ---- Agents' main threads and generic threads ----
+
+    fun thread(id: Long): AgentThread? =
+        readableDatabase.query(
+            "threads",
+            THREAD_COLUMNS,
+            "id = ?",
+            arrayOf(id.toString()),
+            null,
+            null,
+            null,
+        ).use { if (it.moveToFirst()) it.toThread() else null }
+
+    fun threadExists(id: Long): Boolean = thread(id) != null
+
+    fun chatExists(chatId: Long): Boolean = threadExists(chatId)
+
+    fun threads(): List<AgentThread> =
+        readableDatabase.query(
+            "threads",
+            THREAD_COLUMNS,
+            null,
+            null,
+            null,
+            null,
+            "created_at DESC, id DESC",
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toThread()) } }
+
+    fun mainThread(agentId: Long): AgentThread {
+        val existing = readableDatabase.query(
+            "threads",
+            THREAD_COLUMNS,
+            "kind = ? AND owner_agent_id = ? AND is_main = 1",
+            arrayOf(ThreadKind.DIRECT.db(), agentId.toString()),
+            null,
+            null,
+            "id ASC",
+            "1",
+        ).use { if (it.moveToFirst()) it.toThread() else null }
+        if (existing != null) return existing
+        val now = System.currentTimeMillis()
+        val title = if (agentId == ConversationSchema.existingSupervisorId(writableDatabase)) {
+            ConversationSchema.STRAWBERRY_NAME
+        } else {
+            ""
+        }
+        val id = writableDatabase.insertOrThrow(
+            "threads",
+            null,
+            ContentValues().apply {
+                put("kind", ThreadKind.DIRECT.db())
+                put("title", title)
+                put("owner_agent_id", agentId)
+                put("is_main", 1)
+                put("created_at", now)
+                put("updated_at", now)
+            },
+        )
+        return checkNotNull(thread(id))
+    }
+
+    fun createMainThread(agentId: Long, title: String = "", now: Long = System.currentTimeMillis()): AgentThread {
+        mainThread(agentId)
+        if (title.isNotBlank()) updateThreadTitleInternal(mainThread(agentId).id, title, now)
+        return checkNotNull(thread(mainThread(agentId).id))
+    }
+
+    fun newThread(
+        agentId: Long,
+        title: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): AgentThread {
+        val id = writableDatabase.insertOrThrow(
+            "threads",
+            null,
+            ContentValues().apply {
+                put("kind", ThreadKind.DIRECT.db())
+                put("title", title.trim())
+                put("owner_agent_id", agentId)
+                put("is_main", 0)
+                put("created_at", now)
+                put("updated_at", now)
+            },
+        )
+        return checkNotNull(thread(id))
+    }
+
+    /** Legacy v1 chat creation: a new direct thread for Strawberry. */
+    fun newChat(): Long = newThread(strawberryAgentId()).id
+
+    fun createGroupThread(
+        memberIds: List<Long>,
+        title: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): AgentThread {
+        val unique = memberIds.distinct().filter { id -> agentExists(id) }
+        require(unique.isNotEmpty()) { "a group chat needs at least one member agent" }
+        val names = agentNames(unique)
+        val resolvedTitle = title.trim().ifEmpty { names.joinToString(", ") }
+        val db = writableDatabase
+        var threadId = 0L
+        db.beginTransaction()
+        try {
+            threadId = db.insertOrThrow(
+                "threads",
+                null,
+                ContentValues().apply {
+                    put("kind", ThreadKind.GROUP.db())
+                    putNull("owner_agent_id")
+                    put("title", resolvedTitle)
+                    put("is_main", 0)
+                    put("created_at", now)
+                    put("updated_at", now)
+                },
+            )
+            unique.forEach { agentId ->
+                db.insertWithOnConflict(
+                    "thread_members",
+                    null,
+                    ContentValues().apply {
+                        put("thread_id", threadId)
+                        put("agent_id", agentId)
+                    },
+                    SQLiteDatabase.CONFLICT_IGNORE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return checkNotNull(thread(threadId))
+    }
+
+    fun members(threadId: Long): List<Long> =
+        readableDatabase.query(
+            "thread_members",
+            arrayOf("agent_id"),
+            "thread_id = ?",
+            arrayOf(threadId.toString()),
+            null,
+            null,
+            "agent_id ASC",
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+
+    fun addMember(threadId: Long, agentId: Long) {
+        if (!threadExists(threadId) || !agentExists(agentId)) return
+        writableDatabase.insertWithOnConflict(
+            "thread_members",
+            null,
+            ContentValues().apply {
+                put("thread_id", threadId)
+                put("agent_id", agentId)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE,
+        )
+        touchThread(threadId)
+    }
+
+    fun removeMember(threadId: Long, agentId: Long) {
+        writableDatabase.delete(
+            "thread_members",
+            "thread_id = ? AND agent_id = ?",
+            arrayOf(threadId.toString(), agentId.toString()),
+        )
+        touchThread(threadId)
+    }
+
+    fun isMember(threadId: Long, agentId: Long): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM thread_members WHERE thread_id = ? AND agent_id = ? LIMIT 1",
+            arrayOf(threadId.toString(), agentId.toString()),
+        ).use { it.moveToFirst() }
+
+    fun threadOwnerAgentId(threadId: Long): Long? =
+        readableDatabase.rawQuery(
+            "SELECT owner_agent_id FROM threads WHERE id = ? LIMIT 1",
+            arrayOf(threadId.toString()),
+        ).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+
+    fun updateThreadTitle(threadId: Long, title: String) {
+        updateThreadTitleInternal(threadId, title, System.currentTimeMillis())
+    }
+
+    private fun updateThreadTitleInternal(threadId: Long, title: String, now: Long) {
+        writableDatabase.update(
+            "threads",
+            ContentValues().apply {
+                put("title", title)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(threadId.toString()),
         )
     }
 
-    // v1 -> v2 adds attachment columns to messages; existing rows keep their content with null attachments.
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE messages ADD COLUMN attachment_path TEXT")
-            db.execSQL("ALTER TABLE messages ADD COLUMN attachment_mime TEXT")
+    fun deleteThread(threadId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
+            db.delete("thread_members", "thread_id = ?", arrayOf(threadId.toString()))
+            db.delete("threads", "id = ?", arrayOf(threadId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
-    fun newChat(): Long {
-        val values = ContentValues().apply { put("created_at", System.currentTimeMillis()) }
-        return writableDatabase.insertOrThrow("chats", null, values)
-    }
+    fun threadsForAgent(agentId: Long): List<AgentThread> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM threads WHERE (kind = 'direct' AND owner_agent_id = ?) " +
+                "OR (kind = 'group' AND id IN (SELECT thread_id FROM thread_members WHERE agent_id = ?)) " +
+                "ORDER BY updated_at DESC, id DESC",
+            arrayOf(agentId.toString(), agentId.toString()),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toThread()) } }
+
+    // ---- Messages ----
 
     open fun saveMessage(
         chatId: Long,
@@ -59,42 +278,83 @@ open class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationCon
         attachmentPath: String? = null,
         attachmentMime: String? = null,
     ): Long {
+        val db = writableDatabase
+        val id = db.insertOrThrow(
+            "messages",
+            null,
+            ContentValues().apply {
+                put("thread_id", chatId)
+                putNull("sender_agent_id")
+                put("role", role)
+                put("content", content)
+                putNullableString("attachment_path", attachmentPath)
+                putNullableString("attachment_mime", attachmentMime)
+            },
+        )
+        val now = System.currentTimeMillis()
+        val existingTitle = db.rawQuery(
+            "SELECT title FROM threads WHERE id = ? LIMIT 1",
+            arrayOf(chatId.toString()),
+        ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else "" }
         val values = ContentValues().apply {
-            put("chat_id", chatId)
-            put("role", role)
-            put("content", content)
-            put("attachment_path", attachmentPath)
-            put("attachment_mime", attachmentMime)
+            put("updated_at", now)
+            if (role == "user" && existingTitle.isBlank()) put("title", content.trim())
         }
-        return writableDatabase.insertOrThrow("messages", null, values)
+        db.update("threads", values, "id = ?", arrayOf(chatId.toString()))
+        return id
     }
+
+    /** Saves an agent-authored message attributed to [senderAgentId]. */
+    open fun saveAgentMessage(
+        threadId: Long,
+        senderAgentId: Long?,
+        role: String,
+        content: String,
+        attachmentPath: String? = null,
+        attachmentMime: String? = null,
+    ): Long {
+        val id = saveMessage(threadId, role, content, attachmentPath, attachmentMime)
+        if (senderAgentId != null) {
+            writableDatabase.update(
+                "messages",
+                ContentValues().apply { put("sender_agent_id", senderAgentId) },
+                "id = ?",
+                arrayOf(id.toString()),
+            )
+        }
+        return id
+    }
+
+    fun saveMessage(
+        threadId: Long,
+        senderAgentId: Long?,
+        role: String,
+        content: String,
+        attachmentPath: String? = null,
+        attachmentMime: String? = null,
+    ): Long = saveAgentMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
 
     fun deleteMessage(id: Long) {
         writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
     }
 
-    fun chatExists(chatId: Long): Boolean = readableDatabase.rawQuery(
-        "SELECT 1 FROM chats WHERE id = ? LIMIT 1",
-        arrayOf(chatId.toString()),
-    ).use { it.moveToFirst() }
-
-    private fun rowIdAt(chatId: Long, index: Int): Long? = readableDatabase.rawQuery(
-        "SELECT id FROM messages WHERE chat_id = ? ORDER BY id ASC LIMIT 1 OFFSET ?",
-        arrayOf(chatId.toString(), index.toString()),
+    private fun rowIdAt(threadId: Long, index: Int): Long? = readableDatabase.rawQuery(
+        "SELECT id FROM messages WHERE thread_id = ? ORDER BY id ASC LIMIT 1 OFFSET ?",
+        arrayOf(threadId.toString(), index.toString()),
     ).use { if (it.moveToFirst()) it.getLong(0) else null }
 
     /** Deletes exactly the row at [index] (0-based in insertion order), even with duplicate text. */
-    fun deleteMessageAt(chatId: Long, index: Int) {
-        val id = rowIdAt(chatId, index) ?: return
+    fun deleteMessageAt(threadId: Long, index: Int) {
+        val id = rowIdAt(threadId, index) ?: return
         writableDatabase.delete("messages", "id = ?", arrayOf(id.toString()))
     }
 
-    fun messages(chatId: Long): List<StoredMessage> {
+    fun messages(threadId: Long): List<StoredMessage> {
         val rows = readableDatabase.query(
             "messages",
-            arrayOf("role", "content", "attachment_path", "attachment_mime"),
-            "chat_id = ?",
-            arrayOf(chatId.toString()),
+            arrayOf("role", "content", "attachment_path", "attachment_mime", "sender_agent_id"),
+            "thread_id = ?",
+            arrayOf(threadId.toString()),
             null,
             null,
             "id ASC",
@@ -102,73 +362,216 @@ open class ChatStore(context: Context) : SQLiteOpenHelper(context.applicationCon
         val out = mutableListOf<StoredMessage>()
         rows.use {
             while (it.moveToNext()) {
-                out += StoredMessage(it.getString(0), it.getString(1), it.getString(2), it.getString(3))
+                out += StoredMessage(
+                    role = it.getString(0),
+                    content = it.getString(1),
+                    attachmentPath = it.getString(2),
+                    attachmentMime = it.getString(3),
+                    senderAgentId = if (it.isNull(4)) null else it.getLong(4),
+                )
             }
         }
         return out
     }
 
-    /** History rows, newest chat first: title = first user message, preview = last assistant message. */
-    fun summaries(): List<ChatSummary> {
+    /** History rows, newest activity first: stored title or first user message, preview last assistant. */
+    fun summaries(): List<ChatSummary> = querySummaries(includeEmptyMain = false)
+
+    /** The permanent Strawberry default chat row, even while its main thread is empty. */
+    fun defaultChatSummary(): ChatSummary? {
+        val strawberryId = runCatching { strawberryAgentId() }.getOrNull() ?: return null
+        val main = mainThread(strawberryId)
+        val summary = querySummaries(includeEmptyMain = true).firstOrNull { it.id == main.id }
+            ?: return null
+        return summary.copy(title = summary.title.ifBlank { ConversationSchema.STRAWBERRY_NAME })
+    }
+
+    private fun querySummaries(includeEmptyMain: Boolean): List<ChatSummary> {
+        data class Accum(
+            var id: Long = 0L,
+            var createdAt: Long = 0L,
+            var updatedAt: Long = 0L,
+            var kind: String = "direct",
+            var storedTitle: String = "",
+            var ownerAgentId: Long? = null,
+            var isMain: Boolean = false,
+            var agentName: String? = null,
+            var agentEmoji: String? = null,
+            var agentColor: String? = null,
+            var firstUserTitle: String? = null,
+            var preview: String = "",
+            var answered: Boolean = false,
+            var sourceCount: Int = 0,
+            var hasMessage: Boolean = false,
+        )
+
         val rows = readableDatabase.rawQuery(
-            "SELECT c.id, c.created_at, m.role, m.content FROM chats c " +
-                "LEFT JOIN messages m ON m.chat_id = c.id " +
-                "ORDER BY c.created_at DESC, c.id DESC, m.id ASC",
+            "SELECT t.id, t.created_at, t.updated_at, t.kind, t.title, t.owner_agent_id, t.is_main, " +
+                "a.name, a.avatar_emoji, a.avatar_color, m.role, m.content " +
+                "FROM threads t " +
+                "LEFT JOIN agents a ON a.id = t.owner_agent_id " +
+                "LEFT JOIN messages m ON m.thread_id = t.id " +
+                "ORDER BY t.updated_at DESC, t.id DESC, m.id ASC",
             null,
         )
         val out = mutableListOf<ChatSummary>()
-        var id = 0L
-        var createdAt = 0L
-        var title: String? = null
-        var preview = ""
-        var answered = false
-        var sourceCount = 0
-        fun collect() {
-            if (id != 0L) out += ChatSummary(id, createdAt, title ?: "", preview, sourceCount, answered)
+        var current: Accum? = null
+        fun finish() {
+            val acc = current ?: return
+            // Main threads stay invisible in Home history until they have a message; the
+            // permanent Strawberry default chat is surfaced separately by defaultChatSummary().
+            if (!acc.hasMessage && acc.isMain && !includeEmptyMain) return
+            // A set thread/group title wins; only untitled threads derive from the first user message.
+            val title = acc.storedTitle.ifBlank { acc.firstUserTitle.orEmpty() }
+            val members = if (acc.kind == ThreadKind.GROUP.name.lowercase()) {
+                agentNames(members(acc.id))
+            } else {
+                emptyList()
+            }
+            out += ChatSummary(
+                id = acc.id,
+                createdAt = acc.createdAt,
+                title = title,
+                preview = acc.preview,
+                sourceCount = acc.sourceCount,
+                answered = acc.answered,
+                kind = acc.kind,
+                ownerAgentId = acc.ownerAgentId,
+                isMain = acc.isMain,
+                agentName = acc.agentName,
+                agentEmoji = acc.agentEmoji,
+                agentColor = acc.agentColor,
+                memberNames = members,
+                updatedAt = acc.updatedAt,
+            )
         }
-        rows.use {
-            while (it.moveToNext()) {
-                if (it.getLong(0) != id) {
-                    collect()
-                    id = it.getLong(0)
-                    createdAt = it.getLong(1)
-                    title = null
-                    preview = ""
-                    answered = false
-                    sourceCount = 0
+        rows.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                if (current?.id != id) {
+                    finish()
+                    current = Accum(
+                        id = id,
+                        createdAt = cursor.getLong(1),
+                        updatedAt = cursor.getLong(2),
+                        kind = cursor.getString(3),
+                        storedTitle = cursor.getString(4),
+                        ownerAgentId = if (cursor.isNull(5)) null else cursor.getLong(5),
+                        isMain = cursor.getInt(6) != 0,
+                        agentName = if (cursor.isNull(7)) null else cursor.getString(7),
+                        agentEmoji = if (cursor.isNull(8)) null else cursor.getString(8),
+                        agentColor = if (cursor.isNull(9)) null else cursor.getString(9),
+                    )
                 }
-                val role = it.getString(2) ?: continue
-                val content = it.getString(3)
-                if (role == "user" && title == null) title = content
+                val acc = current ?: continue
+                if (cursor.isNull(10)) continue
+                acc.hasMessage = true
+                val role = cursor.getString(10)
+                val content = cursor.getString(11)
+                if (role == "user" && acc.firstUserTitle == null) acc.firstUserTitle = content
                 if (role == "assistant") {
-                    preview = content
-                    answered = true
-                    sourceCount += URL.findAll(content).count()
+                    acc.preview = content
+                    acc.answered = true
+                    acc.sourceCount += URL.findAll(content).count()
                 }
             }
-            collect()
+            finish()
         }
         return out
     }
 
-    /**
-     * Deletes the row at [index] and every later row in the same chat. Used by Edit: the rest of
-     * the thread is stale once a prompt changes, and duplicate prompts must not shift the target.
-     */
-    fun deleteFromAt(chatId: Long, index: Int) {
-        val id = rowIdAt(chatId, index) ?: return
-        writableDatabase.delete("messages", "chat_id = ? AND id >= ?", arrayOf(chatId.toString(), id.toString()))
+    /** Deletes the row at [index] and every later row in the same thread. */
+    fun deleteFromAt(threadId: Long, index: Int) {
+        val id = rowIdAt(threadId, index) ?: return
+        writableDatabase.delete(
+            "messages",
+            "thread_id = ? AND id >= ?",
+            arrayOf(threadId.toString(), id.toString()),
+        )
     }
 
     fun clearAll() {
-        writableDatabase.apply {
-            delete("messages", null, null)
-            delete("chats", null, null)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("messages", null, null)
+            db.delete("thread_members", null, null)
+            db.delete("threads", null, null)
+            val agentIds = mutableListOf<Long>()
+            db.rawQuery("SELECT id FROM agents ORDER BY id ASC", null).use { cursor ->
+                while (cursor.moveToNext()) agentIds += cursor.getLong(0)
+            }
+            val now = System.currentTimeMillis()
+            val strawberryId = ConversationSchema.existingSupervisorId(db)
+            agentIds.forEach { agentId ->
+                db.insertOrThrow(
+                    "threads",
+                    null,
+                    ContentValues().apply {
+                        put("kind", ThreadKind.DIRECT.db())
+                        put("title", if (agentId == strawberryId) ConversationSchema.STRAWBERRY_NAME else "")
+                        put("owner_agent_id", agentId)
+                        put("is_main", 1)
+                        put("created_at", now)
+                        put("updated_at", now)
+                    },
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
+    private fun touchThread(threadId: Long) {
+        writableDatabase.update(
+            "threads",
+            ContentValues().apply { put("updated_at", System.currentTimeMillis()) },
+            "id = ?",
+            arrayOf(threadId.toString()),
+        )
+    }
+
+    private fun agentExists(agentId: Long): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM agents WHERE id = ? LIMIT 1",
+            arrayOf(agentId.toString()),
+        ).use { it.moveToFirst() }
+
+    private fun agentNames(ids: List<Long>): List<String> {
+        if (ids.isEmpty()) return emptyList()
+        val out = mutableListOf<String>()
+        ids.forEach { id ->
+            readableDatabase.rawQuery(
+                "SELECT name FROM agents WHERE id = ? LIMIT 1",
+                arrayOf(id.toString()),
+            ).use { if (it.moveToFirst()) out += it.getString(0) }
+        }
+        return out
+    }
+
+    private fun android.database.Cursor.toThread(): AgentThread = AgentThread(
+        id = getLong(getColumnIndexOrThrow("id")),
+        kind = ThreadKind.fromDb(getString(getColumnIndexOrThrow("kind"))),
+        title = getString(getColumnIndexOrThrow("title")),
+        ownerAgentId = if (isNull(getColumnIndexOrThrow("owner_agent_id"))) {
+            null
+        } else {
+            getLong(getColumnIndexOrThrow("owner_agent_id"))
+        },
+        isMain = getInt(getColumnIndexOrThrow("is_main")) != 0,
+        createdAt = getLong(getColumnIndexOrThrow("created_at")),
+        updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
+    )
+
+    private fun ContentValues.putNullableString(key: String, value: String?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
     private companion object {
-        const val DB_NAME = "strawberry.db"
+        val THREAD_COLUMNS = arrayOf(
+            "id", "kind", "title", "owner_agent_id", "is_main", "created_at", "updated_at",
+        )
         val URL = Regex("https?://")
     }
 }

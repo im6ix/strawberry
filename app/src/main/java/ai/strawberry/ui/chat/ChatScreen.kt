@@ -98,7 +98,8 @@ fun ChatScreen(
 
     BackHandler(onBack = onBack)
 
-    val rows = state.transcript.withIndex().filter { it.value.role == "user" || it.value.role == "assistant" }
+    val rows = state.transcript.withIndex()
+        .filter { it.value.role == "user" || it.value.role == "assistant" || it.value.role == "system" }
     val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
     val showTyping = state.isRunning
     val showFeed = state.feed.isNotEmpty()
@@ -174,24 +175,39 @@ fun ChatScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        ScreenHeader(title = "Chat", onBack = onBack) {
+        val headerTitle = when {
+            state.pendingNewAgent -> "New agent"
+            state.isGroup -> state.threadTitle.ifBlank {
+                state.groupMemberNames.joinToString(", ").ifBlank { "Group chat" }
+            }
+            state.agentName.isNotBlank() -> state.agentName
+            else -> "Chat"
+        }
+        val headerSubtitle = when {
+            state.isGroup -> "Group chat"
+            headerTitle == "Chat" -> null
+            else -> "Chat"
+        }
+        ScreenHeader(title = headerTitle, onBack = onBack, subtitle = headerSubtitle) {
             CircleIconButton(
                 glyph = "◎",
                 description = "Open browser",
                 onClick = onOpenBrowser,
             )
-            Spacer(Modifier.width(8.dp))
-            CircleIconButton(
-                glyph = "+",
-                description = "New chat",
-                onClick = {
-                    composerText = ""
-                    attachment = null
-                    pendingDelete = null
-                    visionPrompt = null
-                    onNewChat()
-                },
-            )
+            if (!state.isGroup && !state.pendingNewAgent) {
+                Spacer(Modifier.width(8.dp))
+                CircleIconButton(
+                    glyph = "+",
+                    description = "New chat",
+                    onClick = {
+                        composerText = ""
+                        attachment = null
+                        pendingDelete = null
+                        visionPrompt = null
+                        onNewChat()
+                    },
+                )
+            }
         }
 
         // A pending hand-off can outlive the chat that raised it; keep a way back to Assist.
@@ -216,10 +232,15 @@ fun ChatScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val assistantSpeakers = state.transcript
+                .filter { it.role == "assistant" && it.senderAgentId != null }
+                .mapNotNull { it.senderAgentId }
+                .distinct()
+            val showSpeakerLabels = assistantSpeakers.size > 1
             items(rows, key = { it.index }) { indexed ->
                 val message = indexed.value
-                if (message.role == "user") {
-                    UserMessageRow(
+                when (message.role) {
+                    "user" -> UserMessageRow(
                         message = message,
                         onEdit = { content ->
                             vm.editMessage(indexed.index)
@@ -228,8 +249,16 @@ fun ChatScreen(
                         },
                         onDelete = { pendingDelete = indexed },
                     )
-                } else {
-                    AssistantMessageRow(message.content)
+                    "system" -> SystemNoticeRow(message.content)
+                    else -> {
+                        val speaker = message.senderAgentId?.let { id ->
+                            state.speakerNames[id] ?: "Agent $id"
+                        }
+                        AssistantMessageRow(
+                            content = message.content,
+                            speaker = if (showSpeakerLabels) speaker else null,
+                        )
+                    }
                 }
             }
 

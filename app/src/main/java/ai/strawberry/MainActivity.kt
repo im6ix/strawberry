@@ -1,10 +1,13 @@
 package ai.strawberry
 
+import ai.strawberry.agent.AgentDeriver
 import ai.strawberry.agent.AgentLoop
+import ai.strawberry.agent.GroupRouter
 import ai.strawberry.agent.PageCache
 import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.SystemPrompt
 import ai.strawberry.agent.ToolRegistry
+import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.ChallengeDetector
@@ -107,6 +110,7 @@ class MainActivity : ComponentActivity() {
         val fast = FastFetcher(pageHttp)
         val searcher = DdgSearcher(http)
 
+        val defaultModel: () -> String = { AppPrefs.defaultModel(prefs) }
         chatViewModel = ChatViewModel(
             store = store,
             newRunner = { gateway ->
@@ -136,8 +140,39 @@ class MainActivity : ComponentActivity() {
                 AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
             },
             assist = AssistSessionImpl(engine, coordinator),
-            defaultModel = {
-                AppPrefs.defaultModel(prefs)
+            defaultModel = defaultModel,
+            agents = container.agentStore,
+            newTurnChain = { gateway ->
+                val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
+                TurnChainRunner(
+                    store = store,
+                    agents = container.agentStore,
+                    client = client,
+                    defaultModel = defaultModel,
+                    toolFactory = { _, _, cache ->
+                        val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
+                        listOf(
+                            WebSearchTool(searcher),
+                            VisitTool(fetch),
+                            FindOnPageTool(),
+                            InteractTool(engine),
+                        ) + container.foregroundScheduleTools(
+                            onScheduleCreated = { requestNotificationPermissionIfNeeded() },
+                        )
+                    },
+                    router = GroupRouter(client, defaultModel),
+                    clock = container.clock,
+                    zone = container.zone,
+                )
+            },
+            deriveAgent = { request ->
+                val key = secure.apiKey().orEmpty()
+                val client = if (key.isNotBlank()) {
+                    GoApiClient(GO_API_ENDPOINT, key, AppPrefs.sessionId(prefs))
+                } else {
+                    null
+                }
+                AgentDeriver(client, defaultModel).derive(request)
             },
         )
         // Live model list: every model the key can use, with its metadata from /models.
@@ -153,7 +188,7 @@ class MainActivity : ComponentActivity() {
         }
         refreshModels()
 
-        chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs)
+        chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs, container.agentStore)
         settingsViewModel = SettingsViewModel(
             prefs = prefs,
             secure = secure,
@@ -172,7 +207,16 @@ class MainActivity : ComponentActivity() {
                 chatViewModel.refreshFromStore(chatId)
             }
         }
-        openChatFromIntent(intent)
+        val hadChatIntent = intent?.hasExtra(ScheduleNotifier.EXTRA_CHAT_ID) == true
+        val openedFromIntent = openChatFromIntent(intent)
+        val hasVisibleHistory = container.chatStore.summaries().any { it.title.isNotBlank() }
+        if (!openedFromIntent && !hadChatIntent && !hasVisibleHistory &&
+            chatViewModel.state.value.chatId == null
+        ) {
+            // Fresh launch (or after clearing history): Strawberry's main thread is the default chat.
+            chatViewModel.open(container.chatStore.mainThread(container.agentStore.strawberry().id).id)
+            screen = Screen.Chat
+        }
 
         setContent {
             StrawberryTheme {
@@ -215,7 +259,7 @@ class MainActivity : ComponentActivity() {
                         Screen.Home -> HomeScreen(
                             vm = chatsViewModel,
                             onNewChat = {
-                                chatViewModel.newChat()
+                                chatViewModel.startNewAgent()
                                 screen = Screen.Chat
                             },
                             onOpenChat = { id ->
@@ -223,11 +267,15 @@ class MainActivity : ComponentActivity() {
                                 screen = Screen.Chat
                             },
                             onSettings = { screen = Screen.Settings },
+                            onOpenGroup = { id ->
+                                chatViewModel.open(id)
+                                screen = Screen.Chat
+                            },
                         )
                         Screen.Chat -> ChatScreen(
                             vm = chatViewModel,
                             onBack = { screen = Screen.Home },
-                            onNewChat = { chatViewModel.newChat() },
+                            onNewChat = { chatViewModel.newDirectThreadForCurrentAgent() },
                             onAssist = { screen = Screen.Assist },
                             onOpenUrl = {
                                 browserLoad = true
@@ -297,14 +345,15 @@ class MainActivity : ComponentActivity() {
         openChatFromIntent(intent)
     }
 
-    private fun openChatFromIntent(intent: Intent?) {
-        if (intent == null) return
+    private fun openChatFromIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
         val chatId = intent.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L)
-        if (chatId <= 0L) return
+        if (chatId <= 0L) return false
         intent.removeExtra(ScheduleNotifier.EXTRA_CHAT_ID)
-        if (!container.chatStore.chatExists(chatId)) return
+        if (!container.chatStore.chatExists(chatId)) return false
         chatViewModel.open(chatId)
         screen = Screen.Chat
+        return true
     }
 
     private fun requestNotificationPermissionIfNeeded() {

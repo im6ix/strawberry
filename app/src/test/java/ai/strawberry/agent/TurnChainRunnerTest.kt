@@ -1,0 +1,292 @@
+package ai.strawberry.agent
+
+import ai.strawberry.net.ChatRequest
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.ChatStore
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class TurnChainRunnerTest {
+
+    private lateinit var agents: AgentStore
+    private lateinit var store: ChatStore
+    private val clock: Clock = Clock.fixed(Instant.parse("2026-12-23T09:30:00Z"), ZoneOffset.UTC)
+
+    @Before
+    fun setUp() {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        agents = AgentStore(app)
+        store = ChatStore(app)
+    }
+
+    private fun runner(
+        model: ScriptedModel,
+        limits: TurnChainLimits = TurnChainLimits(),
+        defaultModel: () -> String = { "model-a" },
+    ) = TurnChainRunner(
+        store = store,
+        agents = agents,
+        client = model,
+        defaultModel = defaultModel,
+        limits = limits,
+        clock = clock,
+        zone = ZoneOffset.UTC,
+    )
+
+    @Test
+    fun `direct run uses owner identity saves attribution and includes team directory`() {
+        val strawberry = agents.strawberry()
+        val calendar = agents.create("Calendar", "Manages events.", "Color exams red.")
+        val thread = store.createMainThread(calendar.id)
+        val model = ScriptedModel(ScriptedModel.Step.Answer("Done."))
+
+        val result = runBlocking {
+            runner(model).run(thread.id, "help me")
+        }
+
+        assertEquals(listOf("Done."), result.answers.map { it.content })
+        val messages = store.messages(thread.id)
+        assertEquals(listOf("user", "assistant"), messages.map { it.role })
+        assertTrue(messages[0].senderAgentId == null)
+        assertEquals(calendar.id, messages[1].senderAgentId)
+        val system = model.requests.single().messages.first()
+        assertEquals("system", system.role)
+        assertTrue(system.content.contains("You are Calendar"))
+        assertTrue(system.content.contains("Color exams red."))
+        assertTrue(system.content.contains("Manages events."))
+        assertTrue(system.content.contains("Strawberry"))
+        assertTrue(system.content.contains("supervisor"))
+        assertTrue(system.content.contains("delegate"))
+        assertTrue(strawberry.isSupervisor)
+    }
+
+    @Test
+    fun `delegation posts visible mention returns answer to caller and saves each speaker`() {
+        val lead = agents.create("Lead", "Coordinates work.", "Ask Calendar for dates.")
+        val calendar = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.createMainThread(lead.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "delegate",
+                JSONObject().put("agent", "Calendar").put("task", "Check exam dates"),
+                id = "call_1",
+            ),
+            ScriptedModel.Step.Answer("Exams are Friday."),
+            ScriptedModel.Step.Answer("Calendar says exams are Friday."),
+        )
+
+        val result = runBlocking { runner(model).run(thread.id, "When are exams?") }
+
+        assertEquals(listOf("Calendar says exams are Friday."), result.answers.map { it.content })
+        val messages = store.messages(thread.id)
+        assertEquals(3, messages.count { it.role == "assistant" })
+        assertEquals("When are exams?", messages[0].content)
+        assertEquals("@Calendar Check exam dates", messages[1].content)
+        assertEquals(lead.id, messages[1].senderAgentId)
+        assertEquals("Exams are Friday.", messages[2].content)
+        assertEquals(calendar.id, messages[2].senderAgentId)
+        assertEquals("Calendar says exams are Friday.", messages[3].content)
+        assertEquals(lead.id, messages[3].senderAgentId)
+
+        assertEquals(3, model.requests.size)
+        val targetSystem = model.requests[1].messages.first().content
+        assertTrue(targetSystem.contains("You are Calendar"))
+        assertTrue(model.requests[1].messages.any { it.content.contains("@Calendar Check exam dates") })
+        val toolResult = model.requests[2].messages.last()
+        assertEquals("tool", toolResult.role)
+        assertTrue(toolResult.content.contains("Exams are Friday."))
+    }
+
+    @Test
+    fun `multiple group mentions run in mention order and later agent sees earlier answer`() {
+        val a = agents.create("Alpha", "First.", "First job.")
+        val b = agents.create("Beta", "Second.", "Second job.")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("Beta did it."),
+            ScriptedModel.Step.Answer("Alpha followed."),
+        )
+
+        val result = runBlocking {
+            runner(model).run(group.id, "@Beta go first then @Alpha")
+        }
+
+        assertEquals(listOf("Beta", "Alpha"), result.answers.map { it.agentName })
+        val assistant = store.messages(group.id).filter { it.role == "assistant" }
+        assertEquals(listOf(b.id, a.id), assistant.map { it.senderAgentId })
+        val alphaMessages = model.requests[1].messages.map { it.content }
+        assertTrue(alphaMessages.any { it.contains("Beta: Beta did it.") })
+    }
+
+    @Test
+    fun `group auto-router picks one member without posting a router message`() {
+        val a = agents.create("Alpha", "Handles quizzes.", "Quiz job.")
+        val b = agents.create("Beta", "Handles events.", "Event job.")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("Beta"),
+            ScriptedModel.Step.Answer("Event answer."),
+        )
+
+        val result = runBlocking { runner(model).run(group.id, "what is on my calendar?") }
+
+        assertEquals(listOf("Beta"), result.answers.map { it.agentName })
+        assertEquals(2, model.requests.size)
+        val routerSystem = model.requests[0].messages.first().content
+        assertTrue(routerSystem.contains("member"))
+        val stored = store.messages(group.id)
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+        assertEquals(b.id, stored[1].senderAgentId)
+    }
+
+    @Test
+    fun `group router failure posts a notice and runs no agent`() {
+        val a = agents.create("Alpha", "Handles quizzes.", "Quiz job.")
+        val b = agents.create("Beta", "Handles events.", "Event job.")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val model = ScriptedModel(ScriptedModel.Step.Answer("NONE"))
+
+        val result = runBlocking { runner(model).run(group.id, "hello group") }
+
+        assertTrue(result.answers.isEmpty())
+        assertEquals(1, model.requests.size)
+        val stored = store.messages(group.id)
+        assertEquals(listOf("user", "system"), stored.map { it.role })
+        assertTrue(stored.last().content.contains("@"))
+        assertTrue(stored.last().content.contains("mention", ignoreCase = true))
+    }
+
+    @Test
+    fun `direct thread can temporarily pull in any teammate without adding membership`() {
+        val lead = agents.create("Lead", "Lead.", "Lead job.")
+        val helper = agents.create("Helper", "Helper.", "Helper job.")
+        val direct = store.createMainThread(lead.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "delegate",
+                JSONObject().put("agent", "Helper").put("task", "Do helper work"),
+            ),
+            ScriptedModel.Step.Answer("Helper answer."),
+            ScriptedModel.Step.Answer("Lead answer."),
+        )
+
+        runBlocking { runner(model).run(direct.id, "please get help") }
+
+        val assistant = store.messages(direct.id).filter { it.role == "assistant" }
+        assertEquals(listOf(lead.id, helper.id, lead.id), assistant.map { it.senderAgentId })
+        assertTrue(store.members(direct.id).isEmpty())
+    }
+
+    @Test
+    fun `group delegation to a non-member is refused and caller can finish`() {
+        val a = agents.create("Alpha", "A.", "A job.")
+        val b = agents.create("Beta", "B.", "B job.")
+        val outsider = agents.create("Outsider", "C.", "C job.")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "delegate",
+                JSONObject().put("agent", "Outsider").put("task", "Do outsider work"),
+            ),
+            ScriptedModel.Step.Answer("I could not delegate to Outsider."),
+        )
+
+        runBlocking { runner(model).run(group.id, "@Alpha delegate to Outsider") }
+
+        val toolResult = model.requests[1].messages.last()
+        assertTrue(toolResult.content.contains("not a member"))
+        val stored = store.messages(group.id)
+        assertEquals(listOf(a.id), stored.filter { it.role == "assistant" }.map { it.senderAgentId })
+        assertTrue(stored.none { it.content.contains("Outsider:") })
+    }
+
+    @Test
+    fun `repeated identical delegation is refused with a tool error`() {
+        val lead = agents.create("Lead", "Lead.", "Lead job.")
+        val helper = agents.create("Helper", "Helper.", "Helper job.")
+        val thread = store.createMainThread(lead.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "Helper").put("task", "same")),
+            ScriptedModel.Step.Answer("Helper once."),
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "Helper").put("task", "same")),
+            ScriptedModel.Step.Answer("Finished."),
+        )
+
+        runBlocking { runner(model).run(thread.id, "go") }
+
+        val secondToolResult = model.requests[3].messages.last()
+        assertTrue(secondToolResult.content.contains("already delegated"))
+        assertEquals(
+            1,
+            store.messages(thread.id).count { it.senderAgentId == helper.id },
+        )
+    }
+
+    @Test
+    fun `depth limit returns tool error at fourth delegation level`() {
+        val a = agents.create("A", "A.", "A job.")
+        val b = agents.create("B", "B.", "B job.")
+        val c = agents.create("C", "C.", "C job.")
+        val d = agents.create("D", "D.", "D job.")
+        val e = agents.create("E", "E.", "E job.")
+        val thread = store.createMainThread(a.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "B").put("task", "b")),
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "C").put("task", "c")),
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "D").put("task", "d")),
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "E").put("task", "e")),
+            ScriptedModel.Step.Answer("D finished."),
+            ScriptedModel.Step.Answer("C finished."),
+            ScriptedModel.Step.Answer("B finished."),
+            ScriptedModel.Step.Answer("A finished."),
+        )
+
+        val result = runBlocking { runner(model).run(thread.id, "deep") }
+
+        assertFalse(result.stoppedAtLimit)
+        val dToolRequest = model.requests[4]
+        val lastTool = dToolRequest.messages.last()
+        assertEquals("tool", lastTool.role)
+        assertTrue(lastTool.content.contains("depth limit"))
+        assertTrue(store.messages(thread.id).none { it.senderAgentId == e.id })
+        assertEquals("A finished.", result.answers.single().content)
+    }
+
+    @Test
+    fun `turn limit stops whole chain with a quiet notice`() {
+        val a = agents.create("A", "A.", "A job.")
+        val b = agents.create("B", "B.", "B job.")
+        val c = agents.create("C", "C.", "C job.")
+        val thread = store.createMainThread(a.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "B").put("task", "b")),
+            ScriptedModel.Step.Tool("delegate", JSONObject().put("agent", "C").put("task", "c")),
+        )
+
+        val result = runBlocking {
+            runner(model, limits = TurnChainLimits(maxAgentTurns = 2)).run(thread.id, "go")
+        }
+
+        assertTrue(result.stoppedAtLimit)
+        assertTrue(result.answers.isEmpty())
+        val stored = store.messages(thread.id)
+        assertEquals("system", stored.last().role)
+        assertTrue(stored.last().content.contains("limit"))
+        assertTrue(stored.none { it.senderAgentId == c.id })
+    }
+}
