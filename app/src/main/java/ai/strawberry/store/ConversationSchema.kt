@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 internal object ConversationSchema {
     const val DB_NAME = "strawberry.db"
-    const val DB_VERSION = 4
+    const val DB_VERSION = 5
 
     const val STRAWBERRY_NAME = "Strawberry"
     const val STRAWBERRY_DESCRIPTION =
@@ -54,6 +54,8 @@ internal object ConversationSchema {
                 "title_custom INTEGER NOT NULL DEFAULT 0, " +
                 "owner_agent_id INTEGER, " +
                 "is_main INTEGER NOT NULL DEFAULT 0, " +
+                "summary TEXT, " +
+                "summary_through_message_id INTEGER, " +
                 "created_at INTEGER NOT NULL, " +
                 "updated_at INTEGER NOT NULL)",
         )
@@ -75,9 +77,55 @@ internal object ConversationSchema {
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_threads_owner ON threads(owner_agent_id)")
+        ensureFts(db)
     }
 
-    /** Upgrades v1/v2 single-chat databases and v3 databases to the custom-title flag. */
+    /** Optional FTS index; search falls back to LIKE if FTS is unavailable. */
+    private fun ensureFts(db: SQLiteDatabase) {
+        try {
+            db.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS recall_fts USING fts4(" +
+                    "doc_type, thread_id, ref_id, body)",
+            )
+        } catch (_: Exception) {
+            // Some SQLite builds omit FTS; recall still works via LIKE.
+        }
+    }
+
+    private fun threadsHaveSummaryColumns(db: SQLiteDatabase): Boolean =
+        tableExists(db, "threads") &&
+            hasColumn(db, "threads", "summary") &&
+            hasColumn(db, "threads", "summary_through_message_id")
+
+    private fun ensureThreadSummaryColumns(db: SQLiteDatabase) {
+        if (!tableExists(db, "threads")) return
+        if (!hasColumn(db, "threads", "summary")) {
+            db.execSQL("ALTER TABLE threads ADD COLUMN summary TEXT")
+        }
+        if (!hasColumn(db, "threads", "summary_through_message_id")) {
+            db.execSQL("ALTER TABLE threads ADD COLUMN summary_through_message_id INTEGER")
+        }
+    }
+
+    private fun rebuildFts(db: SQLiteDatabase) {
+        if (!tableExists(db, "recall_fts")) return
+        try {
+            db.execSQL("DELETE FROM recall_fts")
+            db.execSQL(
+                "INSERT INTO recall_fts(doc_type, thread_id, ref_id, body) " +
+                    "SELECT 'message', thread_id, id, content FROM messages",
+            )
+            db.execSQL(
+                "INSERT INTO recall_fts(doc_type, thread_id, ref_id, body) " +
+                    "SELECT 'summary', id, id, summary FROM threads " +
+                    "WHERE summary IS NOT NULL AND trim(summary) != ''",
+            )
+        } catch (_: Exception) {
+            // Leave FTS unpopulated; search falls back to LIKE.
+        }
+    }
+
+    /** Upgrades legacy chats plus older phase schemas (custom titles, summaries, FTS), self-healing tables. */
     private fun upgrade(db: SQLiteDatabase, oldVersion: Int) {
         if (oldVersion < 3) {
             migrateChatsToThreads(db, oldVersion)
@@ -85,6 +133,8 @@ internal object ConversationSchema {
             createTables(db)
         }
         ensureTitleCustomColumn(db)
+        if (!threadsHaveSummaryColumns(db)) ensureThreadSummaryColumns(db)
+        if (oldVersion < 5) rebuildFts(db)
     }
 
     private fun ensureTitleCustomColumn(db: SQLiteDatabase) {
@@ -235,6 +285,7 @@ internal object ConversationSchema {
     fun ensureSeeded(db: SQLiteDatabase, now: Long = System.currentTimeMillis()) {
         createTables(db)
         ensureTitleCustomColumn(db)
+        if (!threadsHaveSummaryColumns(db)) ensureThreadSummaryColumns(db)
         var strawberryId = existingSupervisorId(db) ?: insertStrawberry(db, now)
         ensureStrawberryMainThread(db, strawberryId, now)
         ensureMainThreadForAllDirectAgents(db, now)

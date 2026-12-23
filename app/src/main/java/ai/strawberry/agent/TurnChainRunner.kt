@@ -1,18 +1,19 @@
 package ai.strawberry.agent
 
-import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Agent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.AgentThread
 import ai.strawberry.store.ChatStore
-import ai.strawberry.store.StoredMessage
+import ai.strawberry.store.StoredThreadMessage
 import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
 import java.time.Clock
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -50,7 +51,11 @@ class TurnChainRunner(
     private val maxToolCalls: Int = AgentLoop.DEFAULT_MAX_TOOL_CALLS,
     private val clock: Clock = Clock.systemDefaultZone(),
     private val zone: ZoneId = ZoneId.systemDefault(),
+    private val compactor: ThreadCompactor = ThreadCompactor(store, agents, client, defaultModel),
+    private val compactionScope: CoroutineScope? = null,
 ) {
+
+    private val contextAssembler = ContextAssembler()
 
     suspend fun run(
         threadId: Long,
@@ -83,13 +88,15 @@ class TurnChainRunner(
         saveUserMessage: Boolean,
         emit: (LoopEvent) -> Unit,
     ): TurnChainResult {
-        val thread = store.thread(threadId)
+        val initialThread = store.thread(threadId)
             ?: return TurnChainResult(threadId, emptyList())
         if (saveUserMessage) {
             store.saveMessage(threadId, "user", prompt, attachmentPath, attachmentMime)
         }
-        val afterUser = store.messages(threadId)
-        val currentUserIndex = afterUser.indexOfLast { it.role == "user" }
+        compactLazily(threadId)
+        val thread = store.thread(threadId) ?: initialThread
+        val afterUser = store.messageRows(threadId)
+        val currentUserIndex = afterUser.indexOfLast { it.message.role == "user" }
         val baseHistory = if (currentUserIndex >= 0) {
             afterUser.filterIndexed { index, _ -> index != currentUserIndex }
         } else {
@@ -105,7 +112,7 @@ class TurnChainRunner(
         try {
             val targets = resolveTargets(thread, prompt, baseHistory)
             for (target in targets) {
-                val allNow = store.messages(threadId)
+                val allNow = store.messageRows(threadId)
                 // Keep earlier history, earlier agents' outputs, and the current prompt as the turn.
                 val history = if (currentUserIndex >= 0 && currentUserIndex < allNow.size) {
                     allNow.filterIndexed { index, _ -> index != currentUserIndex }
@@ -132,14 +139,14 @@ class TurnChainRunner(
                 store.saveMessage(threadId, "system", NOTICE_TURN_LIMIT)
             }
         }
-
+        maybeCompactAsync(threadId)
         return TurnChainResult(threadId, answers, stoppedAtLimit)
     }
 
     private suspend fun resolveTargets(
         thread: AgentThread,
         prompt: String,
-        recentMessages: List<StoredMessage>,
+        recentMessages: List<StoredThreadMessage>,
     ): List<Agent> = when (thread.kind) {
         ThreadKind.DIRECT -> listOfNotNull(thread.ownerAgentId?.let(agents::get))
         ThreadKind.GROUP -> {
@@ -150,7 +157,7 @@ class TurnChainRunner(
             } else {
                 val chosen = router.chooseStored(
                     userMessage = prompt,
-                    recent = recentMessages,
+                    recent = recentMessages.map { it.message },
                     members = members,
                     speakerNames = agents.list().associate { it.id to it.name },
                 )
@@ -189,7 +196,7 @@ class TurnChainRunner(
         thread: AgentThread,
         agent: Agent,
         depth: Int,
-        historyMessages: List<StoredMessage>,
+        historyMessages: List<StoredThreadMessage>,
         turnText: String,
         images: List<String>,
         chain: ChainState,
@@ -205,12 +212,26 @@ class TurnChainRunner(
         val cache = PageCache()
         val tools = toolFactory(agent, thread, cache).toMutableList()
         if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
-        val history = renderHistory(agent.id, historyMessages)
-        val turn = ChatMessage("user", turnText, images = images)
+        if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
+        val registry = ToolRegistry(tools)
+        val names = agents.list().associate { it.id to it.name }
         val systemPrompt = SystemPrompt.forAgent(
             agent = agent,
             teammates = agents.directory(excludeAgentId = agent.id),
             now = clock.instant().atZone(zone),
+        )
+        val summaryState = store.threadSummary(thread.id)
+        val assembled = contextAssembler.assemble(
+            agentId = agent.id,
+            speakerNames = names,
+            baseSystemPrompt = systemPrompt,
+            toolSchemas = registry.schemas(),
+            contextWindow = ModelCatalog.contextWindow(model),
+            summary = summaryState?.summary,
+            summaryThroughMessageId = summaryState?.throughMessageId,
+            historyMessages = historyMessages,
+            turnText = turnText,
+            turnImages = images,
         )
         val runInfo = RunInfo(
             chatId = thread.id,
@@ -235,13 +256,13 @@ class TurnChainRunner(
         )
         val loop = AgentLoop(
             client = client,
-            registry = ToolRegistry(tools),
+            registry = registry,
             maxToolCalls = maxToolCalls,
             cache = cache,
-            systemPrompt = systemPrompt,
+            systemPrompt = assembled.systemPrompt,
             runInfo = { runInfo },
         )
-        val answer = loop.run(model, turn, history, emit)
+        val answer = loop.run(model, assembled.turn, assembled.history, emit)
         if (store.threadExists(thread.id)) {
             store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
         }
@@ -278,11 +299,10 @@ class TurnChainRunner(
         }
         if (!store.threadExists(thread.id)) return ToolResult.error("thread no longer exists")
 
-        val priorMessages = store.messages(thread.id)
         val mention = "@${target.name} ${task.trim()}"
         store.saveAgentMessage(thread.id, caller.id, "assistant", mention)
-        val delegatedTurn = "@${target.name} ${task.trim()}\n\n" +
-            "Delegated by ${caller.name}. Complete this task and reply with the result."
+        val priorMessages = store.messageRows(thread.id)
+        val delegatedTurn = "Delegated by ${caller.name}. Complete this task and reply with the result:\n${task.trim()}"
         return try {
             val answer = runFrame(
                 thread = thread,
@@ -315,25 +335,26 @@ class TurnChainRunner(
         }
     }
 
-    private fun renderHistory(agentId: Long, messages: List<StoredMessage>): List<ChatMessage> {
-        val names = agents.list().associate { it.id to it.name }
-        return messages.mapNotNull { msg ->
-            val images = msg.attachmentPath?.let { path ->
-                listOfNotNull(runCatching { ImageStore.base64(path) }.getOrNull())
-            } ?: emptyList()
-            when (msg.role) {
-                "user" -> ChatMessage("user", msg.content, images = images)
-                "assistant" -> {
-                    val sender = msg.senderAgentId
-                    if (sender == agentId) {
-                        ChatMessage("assistant", msg.content)
-                    } else {
-                        val name = sender?.let { names[it] } ?: "Agent"
-                        ChatMessage("user", "$name: ${msg.content}")
-                    }
-                }
-                "system" -> ChatMessage("user", "System notice: ${msg.content}")
-                else -> null
+    private suspend fun compactLazily(threadId: Long) {
+        if (!store.threadExists(threadId)) return
+        try {
+            compactor.compactIfNeeded(threadId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Summarizer failure leaves the old summary/watermark in place.
+        }
+    }
+
+    private fun maybeCompactAsync(threadId: Long) {
+        val scope = compactionScope ?: return
+        if (!store.threadExists(threadId)) return
+        scope.launch {
+            try {
+                compactor.compactIfNeeded(threadId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
         }
     }

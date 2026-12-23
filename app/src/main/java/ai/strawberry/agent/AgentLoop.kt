@@ -3,10 +3,12 @@ package ai.strawberry.agent
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import kotlin.coroutines.cancellation.CancellationException
 import java.time.ZonedDateTime
+import org.json.JSONArray
 import org.json.JSONObject
 
 class AgentLoop(
@@ -27,12 +29,16 @@ class AgentLoop(
         val messages = mutableListOf(ChatMessage("system", systemPrompt))
         messages += history
         messages += turn
+        val tools = registry.schemas()
+        val usableTokens = ContextBudget.usableWindow(ModelCatalog.contextWindow(model))
+        val toolResultLimit = ContextBudget.toolResultTokenLimit(usableTokens)
         val ctx = RunContext(cache, { emit(it) }, runInfo(model))
         var executed = 0
         var lastText = ""
 
         while (true) {
-            val result = client.streamChat(ChatRequest(model, messages.toList(), registry.schemas())) { event ->
+            fitToolResultsToBudget(messages, tools, usableTokens)
+            val result = client.streamChat(ChatRequest(model, messages.toList(), tools)) { event ->
                 if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
             }
             lastText = result.content
@@ -46,13 +52,47 @@ class AgentLoop(
                 if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
                 executed++
                 val toolResult = dispatch(call, ctx, emit)
-                messages += ChatMessage("tool", toolResult.json.toString(), toolCallId = call.id)
+                val content = ContextBudget.clipText(toolResult.json.toString(), toolResultLimit)
+                messages += ChatMessage("tool", content, toolCallId = call.id)
 
                 if (executed == maxToolCalls - 1) {
                     emit(LoopEvent.WrapUpNotice)
                     messages += ChatMessage("user", SystemPrompt.wrapUpNotice)
                 }
                 if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
+            }
+        }
+    }
+
+    /** Clips the oldest in-run tool results first when a tool loop would overflow the window. */
+    private fun fitToolResultsToBudget(
+        messages: MutableList<ChatMessage>,
+        tools: JSONArray,
+        usableTokens: Int,
+    ) {
+        val toolsTokens = ContextBudget.estimateToolSchemasTokens(tools)
+        var total = ContextBudget.estimateMessagesTokens(messages) + toolsTokens
+        if (total <= usableTokens) return
+        var changed = true
+        while (total > usableTokens && changed) {
+            changed = false
+            for (i in messages.indices) {
+                val message = messages[i]
+                if (message.role != "tool") continue
+                val currentTokens = ContextBudget.estimateMessageTokens(message)
+                val contentTokens = (currentTokens - ContextBudget.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(0)
+                val minTokens = MIN_TOOL_CONTENT_TOKENS
+                if (contentTokens <= minTokens) continue
+                val over = total - usableTokens
+                val desired = (contentTokens - over).coerceAtLeast(minTokens)
+                val target = if (desired >= contentTokens) contentTokens / 2 else desired
+                val clipped = ContextBudget.clipText(message.content, target.coerceAtLeast(minTokens))
+                if (clipped != message.content) {
+                    messages[i] = message.copy(content = clipped)
+                    changed = true
+                    total = ContextBudget.estimateMessagesTokens(messages) + toolsTokens
+                    if (total <= usableTokens) return
+                }
             }
         }
     }
@@ -99,6 +139,7 @@ class AgentLoop(
     companion object {
         /** Hard budget of tool calls per run; enough for multi-hop research without runaway loops. */
         const val DEFAULT_MAX_TOOL_CALLS = 60
+        private const val MIN_TOOL_CONTENT_TOKENS = 32
         private const val CAP_ANSWER = "I reached the browsing step limit before finishing. Try a narrower request."
     }
 }

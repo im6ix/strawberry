@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
                     router = GroupRouter(client, defaultModel),
                     clock = container.clock,
                     zone = container.zone,
+                    compactionScope = lifecycleScope,
                 )
             },
             deriveAgent = { request ->

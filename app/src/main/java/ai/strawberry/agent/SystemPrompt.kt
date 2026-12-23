@@ -64,6 +64,14 @@ ${guidance()}
             """Delegation
 - Delegation to teammates is not available in this scheduled background run. Complete the task with your own tools and report what you find."""
         }
+        val recall = if (delegationAvailable) {
+            """History recall
+- When the user refers to something from an earlier conversation that is not in this thread's context (for example "what was that quiz about?"), call search_history with short keywords first.
+- If search_history finds nothing useful, call list_threads to find the thread, then open_thread(thread_id) to read its summary and recent messages.
+- Recall tools only cover your own direct threads and group threads you belong to. Never guess about an earlier conversation without checking."""
+        } else {
+            ""
+        }
 
         return """$identity
 Public description: ${agent.description.ifBlank { "no description" }}
@@ -75,6 +83,7 @@ User's time zone: $timeZone
 $directory
 
 $delegation
+$recall
 
 ${guidance()}
 """

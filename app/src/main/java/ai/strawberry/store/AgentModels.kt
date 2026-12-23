@@ -37,6 +37,8 @@ data class AgentThread(
     val title: String,
     val ownerAgentId: Long? = null,
     val isMain: Boolean = false,
+    val summary: String? = null,
+    val summaryThroughMessageId: Long? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )

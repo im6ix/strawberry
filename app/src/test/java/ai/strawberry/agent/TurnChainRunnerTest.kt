@@ -79,6 +79,8 @@ class TurnChainRunnerTest {
         assertTrue(system.content.contains("Strawberry"))
         assertTrue(system.content.contains("supervisor"))
         assertTrue(system.content.contains("delegate"))
+        assertTrue(system.content.contains("History recall"))
+        assertTrue(system.content.contains("search_history"))
         assertTrue(strawberry.isSupervisor)
     }
 
@@ -381,6 +383,54 @@ class TurnChainRunnerTest {
         ).run(group.id, "@Alpha check")
 
         assertEquals(listOf(true), flags)
+    }
+
+    @Test
+    fun `old history images become placeholders while current turn keeps image parts`() {
+        val alpha = agents.create("Alpha", "Helps.", "Job.")
+        val thread = store.createMainThread(alpha.id)
+        val app = RuntimeEnvironment.getApplication()
+        val oldFile = java.io.File(app.cacheDir, "old-${System.nanoTime()}.jpg").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val newFile = java.io.File(app.cacheDir, "new-${System.nanoTime()}.jpg").apply {
+            writeBytes(byteArrayOf(4, 5, 6))
+        }
+        try {
+            store.saveMessage(thread.id, "user", "old photo", oldFile.absolutePath, "image/jpeg")
+            store.saveAgentMessage(thread.id, alpha.id, "assistant", "old answer")
+            val model = ScriptedModel(ScriptedModel.Step.Answer("new answer"))
+
+            runBlocking {
+                runner(model).run(
+                    thread.id,
+                    "new photo",
+                    attachmentPath = newFile.absolutePath,
+                    attachmentMime = "image/jpeg",
+                )
+            }
+
+            val request = model.requests.single()
+            val history = request.messages.drop(1).dropLast(1)
+            assertTrue(
+                history.any {
+                    it.role == "user" && it.content == "old photo\n[image]" && it.images.isEmpty()
+                },
+            )
+            val turn = request.messages.last()
+            assertEquals("new photo", turn.content)
+            assertEquals(
+                listOf(ai.strawberry.ui.common.ImageStore.base64(newFile.absolutePath)),
+                turn.images,
+            )
+            val stored = store.messages(thread.id)
+            assertEquals(4, stored.size)
+            assertEquals(oldFile.absolutePath, stored[0].attachmentPath)
+            assertEquals(newFile.absolutePath, stored[2].attachmentPath)
+        } finally {
+            oldFile.delete()
+            newFile.delete()
+        }
     }
 
     @Test

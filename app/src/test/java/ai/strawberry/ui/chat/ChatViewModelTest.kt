@@ -493,7 +493,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `attachment is stored and encoded for the turn and later history`() {
+    fun `attachment is stored encoded for the current turn and later history uses a placeholder`() {
         val app = RuntimeEnvironment.getApplication()
         val bytes = byteArrayOf(1, 2, 3, 4, 5)
         val file = File(app.filesDir, "attachment-${System.nanoTime()}.jpg")
@@ -524,7 +524,8 @@ class ChatViewModelTest {
 
         vm.send("and again")
 
-        assertEquals(listOf(expected), histories[1].first().images)
+        assertTrue(histories[1].first().images.isEmpty())
+        assertEquals("describe this\n[image]", histories[1].first().content)
     }
 
     @Test

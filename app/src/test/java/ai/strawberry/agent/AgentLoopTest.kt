@@ -6,6 +6,8 @@ import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import java.time.ZonedDateTime
@@ -352,6 +354,61 @@ class AgentLoopTest {
         assertEquals("call_1", toolMessage.toolCallId)
         assertEquals("https://example.com", JSONObject(toolMessage.content).getString("url"))
         assertTrue(events.any { it is LoopEvent.ToolFinished && it.result.ok })
+    }
+
+    @Test
+    fun `tool results are capped and oldest results clip before overflowing a small model window`() {
+        ModelCatalog.update(listOf(ModelInfo("budget-model", "Budget", 1_000, vision = false)))
+        try {
+            val huge = ToolResult(
+                true,
+                JSONObject().put("text", "x".repeat(5_000)),
+            )
+            val tool = FakeTool("visit") { _, _ -> huge }
+            val client = FakeClient { n, _ ->
+                if (n == 0) {
+                    ChatResult(
+                        "",
+                        listOf(
+                            call("call_1", "visit"),
+                            call("call_2", "visit"),
+                            call("call_3", "visit"),
+                            call("call_4", "visit"),
+                        ),
+                    )
+                } else {
+                    ChatResult("done", emptyList())
+                }
+            }
+
+            val answer = runSuspending {
+                AgentLoop(
+                    client,
+                    ToolRegistry(listOf(tool)),
+                    maxToolCalls = 20,
+                    cache = PageCache(),
+                    systemPrompt = "system prompt",
+                ).run(
+                    "budget-model",
+                    ChatMessage("user", "go"),
+                    emptyList(),
+                ) { }
+            }
+
+            assertEquals("done", answer)
+            val second = client.requests[1]
+            val toolMessages = second.messages.filter { it.role == "tool" }
+            assertEquals(4, toolMessages.size)
+            assertTrue(toolMessages.all { it.content.length < 2_000 })
+            assertTrue(toolMessages.all { it.content.contains("[truncated]") })
+            assertTrue(toolMessages[0].content.length < toolMessages.last().content.length)
+            val usable = ContextBudget.usableWindow(1_000)
+            val total = ContextBudget.estimateMessagesTokens(second.messages) +
+                ContextBudget.estimateToolSchemasTokens(second.tools)
+            assertTrue(total <= usable)
+        } finally {
+            ModelCatalog.clear()
+        }
     }
 
     @Test

@@ -277,4 +277,81 @@ class ChatStoreTest {
         assertEquals(emptyList<StoredMessage>(), store.messages(chat))
         assertEquals(emptyList<ChatSummary>(), store.summaries())
     }
+
+    @Test
+    fun `summary and watermark persist and stale commits are rejected`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.strawberryMainThread()
+        store.saveMessage(chat, "user", "one")
+        store.saveMessage(chat, "assistant", "two")
+        store.saveMessage(chat, "user", "three")
+
+        val firstRows = store.messageRows(chat)
+        val through = firstRows[1].id
+        assertTrue(store.commitSummary(chat, null, through, 2, "first summary"))
+        val firstThread = store.thread(chat)!!
+        assertEquals("first summary", firstThread.summary)
+        assertEquals(through, firstThread.summaryThroughMessageId)
+        // Same expected watermark but the commit no longer matches the current thread state.
+        assertTrue(!store.commitSummary(chat, null, through, 2, "stale"))
+
+        store.saveMessage(chat, "assistant", "four")
+        val secondRows = store.messageRows(chat)
+        val newThrough = secondRows.last().id
+        assertTrue(
+            store.commitSummary(
+                chat,
+                through,
+                newThrough,
+                secondRows.count { it.id <= newThrough },
+                "second summary",
+            ),
+        )
+        assertEquals("second summary", store.thread(chat)!!.summary)
+        assertEquals(newThrough, store.thread(chat)!!.summaryThroughMessageId)
+
+        // Deleting a message at/before the watermark discards summary + watermark.
+        store.deleteMessage(firstRows[0].id)
+        assertEquals(null, store.thread(chat)!!.summary)
+        assertEquals(null, store.thread(chat)!!.summaryThroughMessageId)
+        assertEquals(3, store.messages(chat).size)
+    }
+
+    @Test
+    fun `deleting after watermark keeps summary while edit-like purge before watermark clears it`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.strawberryMainThread()
+        store.saveMessage(chat, "user", "one")
+        store.saveMessage(chat, "assistant", "two")
+        store.saveMessage(chat, "user", "three")
+        val rows = store.messageRows(chat)
+        assertTrue(store.commitSummary(chat, null, rows[1].id, 2, "kept summary"))
+
+        store.deleteMessage(rows[2].id)
+        assertEquals("kept summary", store.thread(chat)!!.summary)
+        assertEquals(rows[1].id, store.thread(chat)!!.summaryThroughMessageId)
+
+        store.deleteFromAt(chat, 0)
+        assertEquals(null, store.thread(chat)!!.summary)
+        assertEquals(null, store.thread(chat)!!.summaryThroughMessageId)
+    }
+
+    @Test
+    fun `deleting a thread removes its messages summary and watermark`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "one")
+        store.saveMessage(chat, "assistant", "two")
+        val rows = store.messageRows(chat)
+        assertTrue(store.commitSummary(chat, null, rows.last().id, 2, "gone soon"))
+
+        store.deleteThread(chat)
+
+        assertEquals(null, store.thread(chat))
+        assertEquals(emptyList<StoredMessage>(), store.messages(chat))
+        assertEquals(null, store.threadSummary(chat))
+    }
+
+    private fun ChatStore.strawberryMainThread(): Long =
+        mainThread(strawberryAgentId()).id
 }

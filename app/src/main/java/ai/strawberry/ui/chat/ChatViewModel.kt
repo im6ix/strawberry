@@ -4,6 +4,7 @@ import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.AgentDeriver
 import ai.strawberry.agent.DerivedAgent
 import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.TranscriptRenderer
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
@@ -346,9 +347,7 @@ class ChatViewModel(
             .map {
                 ChatMessage(
                     role = it.role,
-                    content = it.content,
-                    images = it.attachmentPath?.let(ImageStore::base64)?.let { b64 -> listOf(b64) }
-                        ?: emptyList(),
+                    content = TranscriptRenderer.contentWithImagePlaceholder(it),
                 )
             }
         val first = attachments.firstOrNull()
