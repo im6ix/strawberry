@@ -3,6 +3,8 @@ package ai.strawberry.agent
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
@@ -18,6 +20,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +44,11 @@ class TurnChainRunnerTest {
         store = ChatStore(app)
     }
 
+    @After
+    fun tearDown() {
+        ModelCatalog.clear()
+    }
+
     private fun runner(
         model: ScriptedModel,
         limits: TurnChainLimits = TurnChainLimits(),
@@ -54,6 +62,35 @@ class TurnChainRunnerTest {
         clock = clock,
         zone = ZoneOffset.UTC,
     )
+
+    @Test
+    fun `router request stays within a small model window while keeping member names`() = runBlocking {
+        ModelCatalog.update(listOf(ModelInfo("tiny", "Tiny", 1_000, vision = false)))
+        try {
+            val alpha = agents.create("Alpha", "Handles quizzes. " + "a".repeat(2_000), "Quiz job.")
+            val beta = agents.create("Beta", "Handles events. " + "b".repeat(2_000), "Event job.")
+            val model = ScriptedModel(ScriptedModel.Step.Answer("Beta"))
+            val router = GroupRouter(model) { "tiny" }
+
+            val chosen = router.choose(
+                userMessage = "what is on my calendar? " + "u".repeat(2_000),
+                recentMessages = (1..12).map { "User: " + "r".repeat(1_500) },
+                members = listOf(alpha, beta),
+            )
+
+            assertEquals("Beta", chosen?.name)
+            val request = model.requests.single()
+            assertTrue(
+                ContextBudget.estimateMessagesTokens(request.messages) <=
+                    ContextBudget.usableWindow(1_000),
+            )
+            val prompt = request.messages.last().content
+            assertTrue(prompt.contains("Alpha"))
+            assertTrue(prompt.contains("Beta"))
+        } finally {
+            ModelCatalog.clear()
+        }
+    }
 
     @Test
     fun `direct run uses owner identity saves attribution and includes team directory`() {

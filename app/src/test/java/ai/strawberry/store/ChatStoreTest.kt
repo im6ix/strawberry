@@ -157,6 +157,48 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `v4 database upgrade adds summary columns and backfills recall fts without losing custom titles`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        val dbFile = app.getDatabasePath("strawberry.db")
+        dbFile.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v4 ->
+            v4.execSQL(
+                "CREATE TABLE threads (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, " +
+                    "title_custom INTEGER NOT NULL DEFAULT 0, owner_agent_id INTEGER, " +
+                    "is_main INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+            )
+            v4.execSQL(
+                "CREATE TABLE messages (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER NOT NULL, " +
+                    "sender_agent_id INTEGER, role TEXT NOT NULL, content TEXT NOT NULL, " +
+                    "attachment_path TEXT, attachment_mime TEXT)",
+            )
+            v4.execSQL(
+                "INSERT INTO threads (id, kind, title, title_custom, owner_agent_id, is_main, created_at, updated_at) " +
+                    "VALUES (7, 'direct', 'Pinned', 1, 1, 1, 42, 42)",
+            )
+            v4.execSQL(
+                "INSERT INTO messages (id, thread_id, sender_agent_id, role, content) " +
+                    "VALUES (1, 7, NULL, 'user', 'legacy comet question')",
+            )
+            v4.version = 4
+        }
+
+        val store = ChatStore(app)
+        assertEquals(5, ConversationSchema.DB_VERSION)
+        assertEquals("Pinned", store.thread(7)?.title)
+        val hits = store.searchHistory(1, "comet")
+        assertEquals(1, hits.size)
+        assertEquals(7, hits.single().threadId)
+        assertEquals("Pinned", hits.single().threadTitle)
+        store.deleteMessageAt(7, 0)
+        assertEquals("Pinned", store.thread(7)?.title)
+        assertTrue(store.messages(7).isEmpty())
+    }
+
+    @Test
     fun `summaries derive title preview answered and source count newest first`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val older = store.newChat()

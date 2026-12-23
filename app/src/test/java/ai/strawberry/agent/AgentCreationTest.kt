@@ -1,5 +1,7 @@
 package ai.strawberry.agent
 
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.ModelInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -30,6 +32,31 @@ class AgentCreationTest {
         assertEquals("#123456", derived.avatarColor)
         assertEquals("model-a", model.requests.single().model)
         assertEquals("Please watch my uni portal daily", model.requests.single().messages.last().content)
+    }
+
+    @Test
+    fun `long creation request is clipped to the model context budget`() {
+        ModelCatalog.update(listOf(ModelInfo("tiny", "Tiny", 1_000, vision = false)))
+        try {
+            val model = ScriptedModel(
+                ScriptedModel.Step.Answer(
+                    """{"name":"Planner","description":"Plans.","instructions":"Plan trips.","avatarEmoji":"🧭","avatarColor":"#123456"}""",
+                ),
+            )
+            val derived = kotlinx.coroutines.runBlocking {
+                AgentDeriver(model, { "tiny" }).derive("trip ".repeat(20_000))
+            }
+
+            assertEquals("Planner", derived.name)
+            val request = model.requests.single()
+            assertTrue(
+                ContextBudget.estimateMessagesTokens(request.messages) <=
+                    ContextBudget.usableWindow(1_000),
+            )
+            assertTrue(request.messages.last().content.contains("[truncated]"))
+        } finally {
+            ModelCatalog.clear()
+        }
     }
 
     @Test

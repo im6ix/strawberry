@@ -3,6 +3,7 @@ package ai.strawberry.agent
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Agent
 import ai.strawberry.store.StoredMessage
 import kotlin.coroutines.cancellation.CancellationException
@@ -21,9 +22,36 @@ class GroupRouter(
         if (members.isEmpty()) return null
         val model = modelId().trim()
         if (model.isBlank()) return null
-        val directory = members.joinToString("\n") { "- ${it.name}: ${it.description.ifBlank { "no description" }}" }
-        val recent = recentMessages.takeLast(8).joinToString("\n").ifBlank { "(none)" }
-        val request = """User message: $userMessage
+        val usable = ContextBudget.usableWindow(ModelCatalog.contextWindow(model))
+        val rawDirectory = members.joinToString("\n") {
+            "- ${it.name}: ${it.description.ifBlank { "no description" }}"
+        }
+        val rawRecent = recentMessages.takeLast(RECENT_MESSAGE_LIMIT)
+            .joinToString("\n")
+            .ifBlank { "(none)" }
+        val template = """User message: $USER_SLOT
+
+Recent thread context:
+$RECENT_SLOT
+
+Group members:
+$DIRECTORY_SLOT
+
+$ROUTER_RULES"""
+        val systemTokens = ContextBudget.estimateMessageTokens(ChatMessage("system", ROUTER_SYSTEM_PROMPT))
+        val fieldTokens = (usable - systemTokens - ContextBudget.MESSAGE_OVERHEAD_TOKENS -
+            ContextBudget.estimateTextTokens(template))
+            .coerceAtLeast(0)
+        var remaining = fieldTokens
+        val directoryBudget = minOf(ContextBudget.estimateTextTokens(rawDirectory), remaining / 3)
+        remaining -= directoryBudget
+        val userBudget = minOf(ContextBudget.estimateTextTokens(userMessage), (remaining * 2) / 3)
+        remaining -= userBudget
+        val recentBudget = minOf(ContextBudget.estimateTextTokens(rawRecent), remaining)
+        val directory = directoryWithin(members, directoryBudget)
+        val userText = ContextBudget.clipText(userMessage, userBudget)
+        val recent = ContextBudget.clipText(rawRecent, recentBudget).ifBlank { "(none)" }
+        val request = """User message: $userText
 
 Recent thread context:
 $recent
@@ -31,18 +59,12 @@ $recent
 Group members:
 $directory
 
-Pick exactly one member who should act first. Reply with only that member's exact name, or NONE if no member fits."""
+$ROUTER_RULES"""
         return try {
             val result = client.streamChat(
                 ChatRequest(
                     model = model,
-                    messages = listOf(
-                        ChatMessage(
-                            "system",
-                            "You route a group chat message to one member agent. Choose only from the listed members.",
-                        ),
-                        ChatMessage("user", request),
-                    ),
+                    messages = ContextBudget.fitPromptMessages(ROUTER_SYSTEM_PROMPT, request, usable),
                     tools = JSONArray(),
                 ),
             ) { }
@@ -62,8 +84,11 @@ Pick exactly one member who should act first. Reply with only that member's exac
         speakerNames: Map<Long, String> = emptyMap(),
     ): Agent? = choose(
         userMessage = userMessage,
-        recentMessages = recent
+        recentMessages = recent.asReversed().asSequence()
             .filter { it.role == "user" || it.role == "assistant" }
+            .take(RECENT_MESSAGE_LIMIT)
+            .toList()
+            .asReversed()
             .map { message ->
                 val speaker = if (message.role == "user") {
                     "User"
@@ -74,6 +99,37 @@ Pick exactly one member who should act first. Reply with only that member's exac
             },
         members = members,
     )
+
+    private fun directoryWithin(members: List<Agent>, tokenBudget: Int): String {
+        if (tokenBudget <= 0) return ""
+        val full = members.joinToString("\n") {
+            "- ${it.name}: ${it.description.ifBlank { "no description" }}"
+        }
+        if (ContextBudget.estimateTextTokens(full) <= tokenBudget) return full
+        val namesOnly = members.joinToString("\n") { "- ${it.name}" }
+        val prefixTokens = members.sumOf { ContextBudget.estimateTextTokens("- ${it.name}: ") } +
+            members.size
+        if (prefixTokens > tokenBudget) {
+            return ContextBudget.clipText(namesOnly, tokenBudget)
+        }
+        val descriptionShare = ((tokenBudget - prefixTokens) / members.size).coerceAtLeast(0)
+        val compact = members.joinToString("\n") { member ->
+            val prefix = "- ${member.name}: "
+            if (descriptionShare <= 0) {
+                "- ${member.name}"
+            } else {
+                prefix + ContextBudget.clipText(
+                    member.description.ifBlank { "no description" },
+                    descriptionShare,
+                )
+            }
+        }
+        return if (ContextBudget.estimateTextTokens(compact) <= tokenBudget) {
+            compact
+        } else {
+            namesOnly
+        }
+    }
 
     private fun pickMember(text: String, members: List<Agent>): Agent? {
         val cleaned = text.trim()
@@ -99,5 +155,17 @@ Pick exactly one member who should act first. Reply with only that member's exac
             }
             .minByOrNull { it.second }
         return byName?.first
+    }
+
+    private companion object {
+        const val RECENT_MESSAGE_LIMIT = 8
+        const val USER_SLOT = "<current-message>"
+        const val RECENT_SLOT = "<recent-context>"
+        const val DIRECTORY_SLOT = "<group-members>"
+        const val ROUTER_RULES =
+            "Pick exactly one member who should act first. Reply with only that member's exact name, " +
+                "or NONE if no member fits."
+        const val ROUTER_SYSTEM_PROMPT =
+            "You route a group chat message to one member agent. Choose only from the listed members."
     }
 }

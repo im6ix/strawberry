@@ -45,6 +45,21 @@ object ContextBudget {
                     estimateTextTokens(call.args)
             }
 
+    /** Fits a fixed system + user instruction pair into [usableTokens], clipping the user first. */
+    fun fitPromptMessages(systemPrompt: String, userPrompt: String, usableTokens: Int): List<ChatMessage> {
+        val system = ChatMessage("system", systemPrompt)
+        val user = ChatMessage("user", userPrompt)
+        val systemTokens = estimateMessageTokens(system)
+        val userTokens = estimateMessageTokens(user)
+        if (systemTokens + userTokens <= usableTokens) return listOf(system, user)
+        val userBudget = usableTokens - systemTokens
+        if (userBudget >= MESSAGE_OVERHEAD_TOKENS) {
+            return listOf(system, clipMessage(user, userBudget))
+        }
+        val (systemBudget, clippedUserBudget) = splitBudget(systemTokens, userTokens, usableTokens)
+        return listOf(clipMessage(system, systemBudget), clipMessage(user, clippedUserBudget))
+    }
+
     fun estimateMessagesTokens(messages: List<ChatMessage>): Int =
         messages.sumOf { estimateMessageTokens(it) }
 

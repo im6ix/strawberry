@@ -3,6 +3,7 @@ package ai.strawberry.agent
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.AgentAvatars
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
@@ -34,13 +35,11 @@ class AgentDeriver(
         val model = modelId().trim()
         if (model.isBlank()) return fallback
         return try {
+            val usable = ContextBudget.usableWindow(ModelCatalog.contextWindow(model))
             val result = chatModel.streamChat(
                 ChatRequest(
                     model = model,
-                    messages = listOf(
-                        ChatMessage("system", SYSTEM_PROMPT),
-                        ChatMessage("user", request),
-                    ),
+                    messages = ContextBudget.fitPromptMessages(SYSTEM_PROMPT, request, usable),
                     tools = JSONArray(),
                 ),
             ) { }
