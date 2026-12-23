@@ -67,8 +67,9 @@ internal class ScheduleRunStore(
                 null,
             ).use { cursor ->
                 if (cursor.moveToFirst()) {
+                    val status = cursor.getString(1)
                     eligible = cursor.getLong(0) == scheduleId &&
-                        cursor.getString(1) == RunStatus.RUNNING.db() &&
+                        (status == RunStatus.RUNNING.db() || status == RunStatus.PARKED.db()) &&
                         cursor.isNull(2)
                     runRevision = cursor.getInt(3)
                 }

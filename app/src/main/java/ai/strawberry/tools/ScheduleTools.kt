@@ -428,7 +428,7 @@ class ScheduleRecordObservationTool(
             if (run.scheduleId != scheduleRun.scheduleId) {
                 return ToolResult.error("scheduled run does not belong to this schedule")
             }
-            if (run.status != RunStatus.RUNNING) {
+            if (run.status != RunStatus.RUNNING && run.status != RunStatus.PARKED) {
                 return ToolResult.error("scheduled run is not running")
             }
             if (run.observation != null) {
