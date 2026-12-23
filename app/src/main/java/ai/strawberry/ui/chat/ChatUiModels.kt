@@ -54,6 +54,8 @@ data class ChatUiState(
     val answer: String = "",
     val transcript: List<StoredMessage> = emptyList(),
     val approvals: List<Approval> = emptyList(),
+    /** Approval tapped from a notification, scrolled to once the chat is visible. */
+    val focusedApprovalId: Long? = null,
     val modelId: String = ModelCatalog.defaultId,
     val memberModelIds: List<String> = emptyList(),
     val chatId: Long? = null,

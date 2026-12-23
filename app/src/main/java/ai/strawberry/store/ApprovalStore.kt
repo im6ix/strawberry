@@ -1,5 +1,6 @@
 package ai.strawberry.store
 
+import ai.strawberry.agent.Capability
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -178,21 +179,8 @@ class ApprovalStore(context: Context) {
             updateApprovalMessage(db, approval, messageContent)
             if (cancelled) {
                 setCheckpointStatus(db, id, CheckpointStatus.CANCELLED)
-            } else if (
-                approval.kind == ApprovalKind.POLICY_GATE &&
-                !approval.capability.isNullOrBlank() &&
-                chosen.startsWith("Always allow for ")
-            ) {
-                db.insertWithOnConflict(
-                    "grants",
-                    null,
-                    ContentValues().apply {
-                        put("agent_id", approval.requestingAgentId)
-                        put("capability", approval.capability)
-                        put("created_at", now)
-                    },
-                    SQLiteDatabase.CONFLICT_IGNORE,
-                )
+            } else {
+                recordAlwaysAllowGrant(db, approval, chosen, now)
             }
             db.setTransactionSuccessful()
             val updated = checkNotNull(queryApproval(db, id))
@@ -269,6 +257,50 @@ class ApprovalStore(context: Context) {
             "id ASC",
         ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCheckpoint()) } }
 
+    fun activeCheckpoints(): List<StoredCheckpoint> =
+        helper.readableDatabase.query(
+            "run_checkpoints",
+            CHECKPOINT_COLUMNS,
+            "status = ?",
+            arrayOf(CheckpointStatus.ACTIVE.db()),
+            null,
+            null,
+            "id ASC",
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCheckpoint()) } }
+
+    /** Cancels a pending or answered-but-unresumed approval along with its checkpoint. */
+    fun cancelPendingOrActive(approvalId: Long, now: Long): Approval? {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val approval = queryApproval(db, approvalId)
+            if (approval != null &&
+                (approval.status == ApprovalStatus.PENDING || approval.status == ApprovalStatus.ANSWERED)
+            ) {
+                db.update(
+                    "approvals",
+                    ContentValues().apply {
+                        put("status", ApprovalStatus.CANCELLED.db())
+                        put("answer", Approval.OPTION_CANCEL)
+                        put("answered_at", approval.answeredAt ?: now)
+                    },
+                    "id = ? AND status IN (?, ?)",
+                    arrayOf(
+                        approvalId.toString(),
+                        ApprovalStatus.PENDING.db(),
+                        ApprovalStatus.ANSWERED.db(),
+                    ),
+                )
+                updateApprovalMessage(db, approval, resolvedMessageContent(approval, ApprovalStatus.CANCELLED, null))
+                setCheckpointStatus(db, approvalId, CheckpointStatus.CANCELLED)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return get(approvalId)
+    }
+
     fun markCheckpoint(approvalId: Long, status: CheckpointStatus): Boolean =
         helper.writableDatabase.update(
             "run_checkpoints",
@@ -276,6 +308,32 @@ class ApprovalStore(context: Context) {
             "approval_id = ?",
             arrayOf(approvalId.toString()),
         ) > 0
+
+    private fun recordAlwaysAllowGrant(
+        db: SQLiteDatabase,
+        approval: Approval,
+        chosen: String,
+        now: Long,
+    ) {
+        if (approval.kind != ApprovalKind.POLICY_GATE) return
+        val capability = Capability.fromKey(approval.capability ?: return) ?: return
+        if (!capability.allowsPersistentGrant) return
+        val agentName = db.rawQuery(
+            "SELECT name FROM agents WHERE id = ? LIMIT 1",
+            arrayOf(approval.requestingAgentId.toString()),
+        ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return
+        if (chosen != Approval.alwaysAllowOption(agentName)) return
+        db.insertWithOnConflict(
+            "grants",
+            null,
+            ContentValues().apply {
+                put("agent_id", approval.requestingAgentId)
+                put("capability", approval.capability)
+                put("created_at", now)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE,
+        )
+    }
 
     private fun expireInTransaction(
         db: SQLiteDatabase,

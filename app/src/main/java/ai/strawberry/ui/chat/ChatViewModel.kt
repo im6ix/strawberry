@@ -55,6 +55,12 @@ class ChatViewModel(
     private val metadata = ThreadMetadata(store, agents, defaultModel)
 
     private var job: Job? = null
+    private val approvalJobs = mutableListOf<Job>()
+
+    private fun activeApprovalJobs(): List<Job> {
+        approvalJobs.removeAll { !it.isActive }
+        return approvalJobs.toList()
+    }
 
     /** Model chosen for an agent that has not been created yet (the first-message flow). */
     private var pendingModelOverride: String? = null
@@ -106,7 +112,7 @@ class ChatViewModel(
         }
     }
 
-    fun open(chatId: Long) {
+    fun open(chatId: Long, approvalId: Long? = null) {
         if (!store.chatExists(chatId)) {
             if (this.chatId == chatId) {
                 this.chatId = null
@@ -116,6 +122,7 @@ class ChatViewModel(
                         chatId = null,
                         transcript = emptyList(),
                         approvals = emptyList(),
+                        focusedApprovalId = null,
                         answer = "",
                         feed = emptyList(),
                         interactUrl = null,
@@ -136,6 +143,7 @@ class ChatViewModel(
         approvalManager?.expireOverdue()
         val meta = metadata.forThread(store.thread(chatId))
         val approvals = approvalStore?.forThread(chatId).orEmpty()
+        val focusedApprovalId = approvalId?.takeIf { id -> approvals.any { it.id == id } }
         pendingModelOverride = null
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
@@ -143,6 +151,7 @@ class ChatViewModel(
                 it.copy(
                     transcript = store.messages(chatId),
                     approvals = approvals,
+                    focusedApprovalId = focusedApprovalId,
                     modelId = meta.modelId,
                     memberModelIds = meta.memberModelIds,
                     speakerNames = meta.speakerNames,
@@ -156,6 +165,7 @@ class ChatViewModel(
                 chatId = chatId,
                 transcript = store.messages(chatId),
                 approvals = approvals,
+                focusedApprovalId = focusedApprovalId,
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -189,6 +199,7 @@ class ChatViewModel(
                 chatId = null,
                 transcript = emptyList(),
                 approvals = emptyList(),
+                focusedApprovalId = null,
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -215,6 +226,7 @@ class ChatViewModel(
                 chatId = null,
                 transcript = emptyList(),
                 approvals = emptyList(),
+                focusedApprovalId = null,
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -292,12 +304,13 @@ class ChatViewModel(
                 modelId = it.modelId,
                 memberModelIds = emptyList(),
                 speakerNames = metadata.forThread(null).speakerNames,
+                focusedApprovalId = null,
             )
         }
     }
 
     fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()) {
-        if (job?.isActive == true) return
+        if (job?.isActive == true || activeApprovalJobs().isNotEmpty()) return
         if (agents != null && newTurnChain != null) {
             sendThroughTurnChain(prompt, attachments)
             return
@@ -588,7 +601,7 @@ class ChatViewModel(
     fun answerApproval(approvalId: Long, option: String) {
         val manager = approvalManager ?: return
         val targetThread = chatId ?: return
-        val local = job?.isActive != true
+        val local = job?.isActive != true && activeApprovalJobs().isEmpty()
         val generation = if (local) ++runGeneration else runGeneration
         var lastTool = "tool"
         if (local) {
@@ -647,6 +660,7 @@ class ChatViewModel(
                 }
             }
         }
+        approvalJobs += work
         if (local) job = work
     }
 
@@ -656,7 +670,14 @@ class ChatViewModel(
      */
     fun stop() {
         runGeneration++
-        job?.cancel()
+        val activeRun = job
+        val activeApprovals = activeApprovalJobs()
+        job = null
+        approvalJobs.clear()
+        // Cancel queued approval continuations before releasing the active chain's lock so they
+        // cannot resume on the strength of the run cancellation.
+        activeApprovals.forEach { it.cancel() }
+        if (activeRun != null && activeApprovals.none { it === activeRun }) activeRun.cancel()
         assist.cancel()
         _state.update {
             if (it.isRunning) {
@@ -676,14 +697,18 @@ class ChatViewModel(
     /** Removes exactly the row at [index], its copied image, and the same row from the visible transcript. */
     fun deleteMessage(chatId: Long, index: Int) {
         val attachment = store.messages(chatId).getOrNull(index)?.attachmentPath
-        store.deleteMessageAt(chatId, index)
+        val removedApprovals = store.deleteMessageAt(chatId, index)
+        approvalManager?.onApprovalCardsRemoved(removedApprovals, "approval message deleted")
         attachment?.let(ImageStore::delete)
         if (this.chatId != chatId) return
         _state.update {
             if (index !in it.transcript.indices) {
-                it
+                it.copy(approvals = approvalsFor(chatId))
             } else {
-                it.copy(transcript = it.transcript.filterIndexed { i, _ -> i != index })
+                it.copy(
+                    transcript = it.transcript.filterIndexed { i, _ -> i != index },
+                    approvals = approvalsFor(chatId),
+                )
             }
         }
     }
@@ -699,8 +724,14 @@ class ChatViewModel(
         val rows = store.messages(chat)
         if (index !in rows.indices) return
         rows.drop(index).forEach { row -> row.attachmentPath?.let(ImageStore::delete) }
-        store.deleteFromAt(chat, index)
-        _state.update { it.copy(transcript = rows.take(index)) }
+        val removedApprovals = store.deleteFromAt(chat, index)
+        approvalManager?.onApprovalCardsRemoved(removedApprovals, "approval message edited away")
+        _state.update {
+            it.copy(
+                transcript = rows.take(index),
+                approvals = approvalsFor(chat),
+            )
+        }
     }
 
     /**
@@ -709,7 +740,7 @@ class ChatViewModel(
      * first because this is a direct request to look again now.
      */
     fun recheck(url: String) {
-        if (job?.isActive == true) stop()
+        if (job?.isActive == true || activeApprovalJobs().isNotEmpty()) stop()
         val target = url.trim()
         val prompt = if (target.isEmpty()) {
             "I've finished in the browser. Please check the page again now."

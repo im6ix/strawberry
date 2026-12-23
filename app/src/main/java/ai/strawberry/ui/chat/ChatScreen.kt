@@ -113,6 +113,9 @@ fun ChatScreen(
             it.value.role == "user" || it.value.role == "assistant" ||
                 it.value.role == "system" || it.value.role == "approval"
         }
+    val focusedRowIndex = state.focusedApprovalId?.let { id ->
+        rows.indexOfFirst { it.value.role == "approval" && it.value.approvalId == id }
+    } ?: -1
     val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
     val showTyping = state.isRunning
     val showFeed = state.feed.isNotEmpty()
@@ -120,8 +123,9 @@ fun ChatScreen(
     var following by remember { mutableStateOf(true) }
     var autoScrolling by remember { mutableStateOf(false) }
 
-    // Opening or starting a fresh chat resets the composer and lands on the newest content.
-    LaunchedEffect(state.chatId) {
+    // Opening or starting a fresh chat resets the composer and lands on the newest content,
+    // or on the approval a notification tap pointed at.
+    LaunchedEffect(state.chatId, state.focusedApprovalId) {
         composerText = ""
         attachment = null
         pendingDelete = null
@@ -130,8 +134,13 @@ fun ChatScreen(
         if (endIndex < 0) return@LaunchedEffect
         autoScrolling = true
         try {
-            listState.scrollToItem(endIndex)
-            listState.scrollToNewestEnd()
+            if (focusedRowIndex >= 0) {
+                listState.scrollToItem(focusedRowIndex)
+                following = false
+            } else {
+                listState.scrollToItem(endIndex)
+                listState.scrollToNewestEnd()
+            }
         } finally {
             autoScrolling = false
         }
@@ -273,6 +282,7 @@ fun ChatScreen(
                                 approval = approval,
                                 speaker = state.speakerNames[approval.requestingAgentId]
                                     ?: "Agent ${approval.requestingAgentId}",
+                                highlighted = state.focusedApprovalId == approval.id,
                                 onOption = { option -> vm.answerApproval(approval.id, option) },
                             )
                         }

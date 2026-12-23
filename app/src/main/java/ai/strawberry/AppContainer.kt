@@ -152,9 +152,30 @@ class AppContainer(
             onScheduleCreated = onScheduleCreated,
         ),
         ScheduleListTool(scheduleStore),
-        ScheduleUpdateTool(scheduleStore, scheduler, clock, { zone }),
-        SchedulePauseTool(scheduleStore, scheduler, clock),
-        ScheduleCancelTool(scheduleStore, scheduler),
+        ScheduleUpdateTool(
+            scheduleStore,
+            scheduler,
+            clock,
+            { zone },
+            onScheduleStopped = { scheduleId ->
+                approvalManager.cancelForSchedule(scheduleId, "schedule changed")
+            },
+        ),
+        SchedulePauseTool(
+            scheduleStore,
+            scheduler,
+            clock,
+            onScheduleStopped = { scheduleId ->
+                approvalManager.cancelForSchedule(scheduleId, "schedule paused")
+            },
+        ),
+        ScheduleCancelTool(
+            scheduleStore,
+            scheduler,
+            onScheduleStopped = { scheduleId ->
+                approvalManager.cancelForSchedule(scheduleId, "schedule cancelled")
+            },
+        ),
     )
 
     fun createChatModel(apiKey: String, sessionId: String): ChatModel =

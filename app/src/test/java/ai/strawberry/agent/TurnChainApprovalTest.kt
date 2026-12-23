@@ -178,6 +178,58 @@ class TurnChainApprovalTest {
         assertTrue(assistant[0].content.startsWith("@Calendar Check exam dates"))
         assertEquals("Fall exams are Friday.", assistant[1].content)
         assertEquals("Calendar says Fall exams are Friday.", assistant[2].content)
+        val parentRequest = model.requests.last()
+        assertTrue(parentRequest.messages.any { it.role == "tool" && it.content.contains("Fall exams are Friday.") })
+        assertTrue(
+            "child answer must not also be injected as a new user message",
+            parentRequest.messages.none { it.role == "user" && it.content.contains("Fall exams are Friday.") },
+        )
+    }
+
+
+    @Test
+    fun `removed group member cannot resume a parked checkpoint`() {
+        val lead = agents.create("Lead", "Coordinates work.", "Delegate.")
+        val calendar = agents.create("Calendar", "Manages events.", "Check exams.")
+        val group = store.createGroupThread(listOf(lead.id, calendar.id))
+        val model = ScriptedModel(askTool("Which exam?", "Math"))
+        val parked = runBlocking { runner(model).run(group.id, "@Calendar check") }
+        assertTrue(parked.parked)
+        val approval = approvals.get(parked.approvalId!!)!!
+        store.removeMember(group.id, calendar.id)
+
+        val outcome = approvals.answer(approval.id, "Math", clock.millis())
+        assertTrue(outcome is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        val resumed = runBlocking { runner(model).resumeApproval(approval.id) }
+
+        assertTrue(resumed.answers.isEmpty())
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
+        assertEquals(1, model.requests.size)
+        assertTrue(store.messages(group.id).none { it.role == "assistant" })
+    }
+
+    @Test
+    fun `spawn approval never persists an always allow grant`() {
+        val agent = agents.create("Strawberry", "Supervisor.", "Spawn helpers.")
+        val thread = store.mainThread(agent.id)
+        val approval = approvals.createPending(
+            threadId = thread.id,
+            requestingAgentId = agent.id,
+            kind = ApprovalKind.POLICY_GATE,
+            capability = "spawn_agent",
+            toolName = "spawn_agent",
+            toolCallId = "call_spawn",
+            question = "Create a helper?",
+            options = listOf("Allow once", "Always allow for Strawberry"),
+            expiresAt = clock.millis() + 60_000L,
+            now = clock.millis(),
+            checkpointPayload = { "{}" },
+        )
+
+        val outcome = approvals.answer(approval.id, "Always allow for Strawberry", clock.millis())
+
+        assertTrue(outcome is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        assertFalse(agents.hasGrant(agent.id, "spawn_agent"))
     }
 
     @Test

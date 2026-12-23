@@ -98,6 +98,7 @@ internal fun AssistantMessageRow(content: String, speaker: String? = null) {
 internal fun ApprovalCard(
     approval: Approval,
     speaker: String,
+    highlighted: Boolean = false,
     onOption: (String) -> Unit,
 ) {
     Row(
@@ -111,8 +112,8 @@ internal fun ApprovalCard(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                if (highlighted) 2.dp else 1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = if (highlighted) 1f else 0.45f),
             ),
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {

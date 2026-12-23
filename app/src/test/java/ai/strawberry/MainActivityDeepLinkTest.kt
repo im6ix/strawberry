@@ -1,6 +1,7 @@
 package ai.strawberry
 
 import ai.strawberry.notify.ScheduleNotifier
+import ai.strawberry.store.ApprovalKind
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -57,6 +58,37 @@ class MainActivityDeepLinkTest {
         try {
             val activity = controller.get()
             assertEquals(chatId, activity.chatViewModel().state.value.chatId)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+
+    @Test
+    fun `approval notification intent focuses that card in the open chat`() {
+        val chatId = seedChat()
+        val strawberry = app.container.agentStore.strawberry()
+        val approval = app.container.approvalStore.createPending(
+            threadId = chatId,
+            requestingAgentId = strawberry.id,
+            kind = ApprovalKind.ASK_USER,
+            capability = null,
+            toolName = "ask_user",
+            toolCallId = "call_1",
+            question = "Proceed?",
+            options = listOf("Yes"),
+            expiresAt = System.currentTimeMillis() + 60_000L,
+            now = System.currentTimeMillis(),
+            checkpointPayload = { "{}" },
+        )
+        val intent = Intent(app, MainActivity::class.java)
+            .putExtra(ScheduleNotifier.EXTRA_CHAT_ID, chatId)
+            .putExtra(ScheduleNotifier.EXTRA_APPROVAL_ID, approval.id)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        try {
+            val state = controller.get().chatViewModel().state.value
+            assertEquals(chatId, state.chatId)
+            assertEquals(approval.id, state.focusedApprovalId)
         } finally {
             controller.pause().stop().destroy()
         }

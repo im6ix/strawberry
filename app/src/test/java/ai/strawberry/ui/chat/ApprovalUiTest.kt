@@ -10,6 +10,7 @@ import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.ApprovalStore
+import ai.strawberry.store.CheckpointStatus
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -155,6 +156,61 @@ class ApprovalUiTest {
         assertEquals(ApprovalStatus.ANSWERED, approval.status)
         assertEquals("Math", approval.answer)
         assertTrue(vm.state.value.transcript.last().role == "assistant")
+    }
+
+
+    @Test
+    fun `deleting an approval card cancels the parked approval and updates state`() {
+        val agent = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.mainThread(agent.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Which exam?")
+                    .put("options", JSONArray().put("Math")),
+                id = "call_ask",
+            ),
+        )
+        val vm = viewModel(model)
+        vm.open(thread.id)
+        vm.send("check my exams")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        val approval = approvals.forThread(thread.id).single()
+
+        vm.deleteMessage(thread.id, 1)
+
+        assertEquals(ApprovalStatus.CANCELLED, approvals.get(approval.id)!!.status)
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
+        assertEquals(listOf("user"), store.messages(thread.id).map { it.role })
+        assertEquals(ApprovalStatus.CANCELLED, vm.state.value.approvals.single().status)
+    }
+
+    @Test
+    fun `editing the prompt purges a pending approval card and cancels its checkpoint`() {
+        val agent = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.mainThread(agent.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Which exam?")
+                    .put("options", JSONArray().put("Math")),
+                id = "call_ask",
+            ),
+        )
+        val vm = viewModel(model)
+        vm.open(thread.id)
+        vm.send("check my exams")
+        runBlocking { withTimeout(5_000) { vm.state.first { !it.isRunning } } }
+        val approval = approvals.forThread(thread.id).single()
+
+        vm.editMessage(0)
+
+        assertEquals(emptyList<ai.strawberry.store.StoredMessage>(), store.messages(thread.id))
+        assertEquals(ApprovalStatus.CANCELLED, approvals.get(approval.id)!!.status)
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(approval.id)!!.status)
+        assertEquals(ApprovalStatus.CANCELLED, vm.state.value.approvals.single().status)
     }
 
     @Test

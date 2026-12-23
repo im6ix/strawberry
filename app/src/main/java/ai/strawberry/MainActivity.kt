@@ -361,10 +361,12 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return false
         val chatId = intent.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L)
         if (chatId <= 0L) return false
+        val approvalId = intent.getLongExtra(ScheduleNotifier.EXTRA_APPROVAL_ID, -1L)
+            .takeIf { it > 0L }
         intent.removeExtra(ScheduleNotifier.EXTRA_CHAT_ID)
         intent.removeExtra(ScheduleNotifier.EXTRA_APPROVAL_ID)
         if (!container.chatStore.chatExists(chatId)) return false
-        chatViewModel.open(chatId)
+        chatViewModel.open(chatId, approvalId)
         screen = Screen.Chat
         return true
     }

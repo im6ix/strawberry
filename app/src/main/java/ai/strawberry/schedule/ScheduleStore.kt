@@ -66,18 +66,18 @@ class ScheduleStore(context: Context) {
     /** Updates a schedule and cancels any in-flight run atomically, e.g. for pause/edit. */
     fun updateAndCancelActiveRuns(schedule: Schedule, now: Long): Schedule {
         val db = database.writableDatabase
-        val runningIds = mutableListOf<Long>()
+        val activeIds = mutableListOf<Long>()
         db.beginTransaction()
         try {
             db.query(
                 "schedule_runs",
                 arrayOf("id"),
-                "schedule_id = ? AND status = ?",
-                arrayOf(schedule.id.toString(), RunStatus.RUNNING.db()),
+                "schedule_id = ? AND status IN (?, ?)",
+                arrayOf(schedule.id.toString(), RunStatus.RUNNING.db(), RunStatus.PARKED.db()),
                 null,
                 null,
                 null,
-            ).use { cursor -> while (cursor.moveToNext()) runningIds += cursor.getLong(0) }
+            ).use { cursor -> while (cursor.moveToNext()) activeIds += cursor.getLong(0) }
 
             val updated = db.update(
                 "schedules",
@@ -86,7 +86,7 @@ class ScheduleStore(context: Context) {
                 arrayOf(schedule.id.toString()),
             )
             check(updated == 1) { "schedule ${schedule.id} was not found" }
-            if (runningIds.isNotEmpty()) {
+            if (activeIds.isNotEmpty()) {
                 val runValues = ContentValues().apply {
                     put("finished_at", now)
                     put("status", RunStatus.CANCELLED.db())
@@ -95,15 +95,15 @@ class ScheduleStore(context: Context) {
                 db.update(
                     "schedule_runs",
                     runValues,
-                    "schedule_id = ? AND status = ?",
-                    arrayOf(schedule.id.toString(), RunStatus.RUNNING.db()),
+                    "schedule_id = ? AND status IN (?, ?)",
+                    arrayOf(schedule.id.toString(), RunStatus.RUNNING.db(), RunStatus.PARKED.db()),
                 )
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        liveRunIds.removeAll(runningIds.toSet())
+        liveRunIds.removeAll(activeIds.toSet())
         return schedule
     }
 

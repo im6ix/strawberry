@@ -204,7 +204,7 @@ class TurnChainRunner(
                 return@withLock TurnChainResult(threadId, emptyList())
             }
             val thread = store.thread(threadId)
-            if (thread == null || checkpoint.frames.isEmpty()) {
+            if (thread == null || !checkpoint.canResume(store, agents, approval)) {
                 approvalStore.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
                 return@withLock TurnChainResult(threadId, emptyList())
             }
@@ -213,7 +213,15 @@ class TurnChainRunner(
                 ApprovalKind.POLICY_GATE -> LoopResume.ExecuteApproved
             }
             approvalStore.markCheckpoint(approvalId, CheckpointStatus.RESUMED)
-            resumeCheckpoint(thread, checkpoint, action, emit)
+            try {
+                resumeCheckpoint(thread, checkpoint, action, emit)
+            } catch (e: CancellationException) {
+                approvalStore.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                throw e
+            } catch (e: Exception) {
+                approvalStore.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                throw e
+            }
         }
     }
 
@@ -229,6 +237,12 @@ class TurnChainRunner(
         val frames = checkpoint.frames.toMutableList()
         var currentTargetIndex = checkpoint.targetIndex
         var action = initialAction
+        // Snapshot messages added while parked once; messages produced during this resume are
+        // returned through frame results, not replayed back into every frame as new user input.
+        val speakerNames = agents.list().associate { it.id to it.name }
+        val pausedRows = checkpoint.watermarkMessageId?.let { watermark ->
+            store.messageRows(thread.id).filter { it.id > watermark }
+        }.orEmpty()
         while (frames.isNotEmpty()) {
             val snap = frames.last()
             val agent = snap.agentId?.let { agents.get(it) }
@@ -255,7 +269,9 @@ class TurnChainRunner(
                 runInfo = { runInfo },
                 providedToolSchemas = JSONArray(snap.baseToolsJson),
             )
-            val newMessages = newMessagesFor(thread.id, agent.id, checkpoint.watermarkMessageId)
+            val newMessages = pausedRows.mapNotNull { row ->
+                TranscriptRenderer.toChatMessage(agent.id, speakerNames, row.message)
+            }
             try {
                 val answer = loop.resume(snap.model, snap, action, emit, newMessages)
                 if (store.threadExists(thread.id)) {
@@ -375,18 +391,6 @@ class TurnChainRunner(
         } else {
             allNow
         }
-
-    private fun newMessagesFor(
-        threadId: Long,
-        agentId: Long,
-        watermark: Long?,
-    ): List<ChatMessage> {
-        if (watermark == null) return emptyList()
-        val names = agents.list().associate { it.id to it.name }
-        return store.messageRows(threadId)
-            .filter { it.id > watermark }
-            .mapNotNull { row -> TranscriptRenderer.toChatMessage(agentId, names, row.message) }
-    }
 
     private fun toolsFor(
         agent: Agent,

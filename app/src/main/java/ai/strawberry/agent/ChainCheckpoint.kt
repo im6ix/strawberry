@@ -4,6 +4,10 @@ import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.browse.LinkRef
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.PendingToolCall
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ChatStore
+import ai.strawberry.store.ThreadKind
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,6 +37,31 @@ data class ChainCheckpoint(
     val watermarkMessageId: Long? = null,
     val version: Int = 1,
 )
+
+
+/**
+ * A parked checkpoint may only resume while its thread, agents, and access relationships still
+ * exist. Direct threads allow any existing teammate as a delegated participant; group threads
+ * require every participant to still be a member.
+ */
+fun ChainCheckpoint.canResume(
+    chatStore: ChatStore,
+    agents: AgentStore,
+    approval: Approval,
+): Boolean {
+    if (threadId != approval.threadId) return false
+    val thread = chatStore.thread(threadId) ?: return false
+    if (frames.isEmpty() || targetIds.isEmpty()) return false
+    val frameAgentIds = frames.map { frame -> frame.agentId ?: return false }
+    val referenced = (frameAgentIds + targetIds + approval.requestingAgentId).distinct()
+    if (referenced.any { agents.get(it) == null }) return false
+    return when (thread.kind) {
+        ThreadKind.DIRECT ->
+            thread.ownerAgentId != null && targetIds.contains(thread.ownerAgentId)
+        ThreadKind.GROUP ->
+            referenced.all { chatStore.isMember(threadId, it) }
+    }
+}
 
 /** JSON codec so parked chains survive process death without keeping coroutines alive. */
 object ChainCheckpointCodec {

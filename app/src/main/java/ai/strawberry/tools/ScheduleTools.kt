@@ -152,6 +152,7 @@ class ScheduleUpdateTool(
     private val scheduler: ScheduleScheduler,
     private val clock: Clock = Clock.systemDefaultZone(),
     private val defaultZone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val onScheduleStopped: (Long) -> Unit = {},
 ) : Tool {
 
     override val name = "schedule_update"
@@ -258,6 +259,7 @@ class ScheduleUpdateTool(
                 runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
                 return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
             }
+            runCatching { onScheduleStopped(id) }
             if (enabled) {
                 try {
                     scheduler.replace(updated)
@@ -283,6 +285,7 @@ class SchedulePauseTool(
     private val store: ScheduleStore,
     private val scheduler: ScheduleScheduler,
     private val clock: Clock = Clock.systemDefaultZone(),
+    private val onScheduleStopped: (Long) -> Unit = {},
 ) : Tool {
 
     override val name = "schedule_pause"
@@ -321,6 +324,7 @@ class SchedulePauseTool(
                 runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
                 return ToolResult.error("couldn't save the schedule: ${e.message ?: "storage failed"}")
             }
+            runCatching { onScheduleStopped(id) }
             ToolResult(true, existingScheduleJson(updated).put("timing", timingText(updated)))
         } catch (e: CancellationException) {
             throw e
@@ -335,6 +339,7 @@ class SchedulePauseTool(
 class ScheduleCancelTool(
     private val store: ScheduleStore,
     private val scheduler: ScheduleScheduler,
+    private val onScheduleStopped: (Long) -> Unit = {},
 ) : Tool {
 
     override val name = "schedule_cancel"
@@ -367,6 +372,7 @@ class ScheduleCancelTool(
                 runCatching { if (existing.enabled && existing.nextRunAt != null) scheduler.replace(existing) }
                 return ToolResult.error("couldn't delete the schedule: ${e.message ?: "storage failed"}")
             }
+            runCatching { onScheduleStopped(id) }
             ToolResult(true, JSONObject().put("cancelled", id))
         } catch (e: CancellationException) {
             throw e

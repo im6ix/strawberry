@@ -418,22 +418,90 @@ open class ChatStore(context: android.content.Context) {
         attachmentMime: String? = null,
     ): Long = saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
 
-    fun deleteMessage(id: Long) {
+    fun deleteMessage(id: Long): List<Long> {
         val db = writableDatabase
         val threadId = db.rawQuery(
             "SELECT thread_id FROM messages WHERE id = ? LIMIT 1",
             arrayOf(id.toString()),
-        ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return
+        ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return emptyList()
+        val removedApprovals: List<Long>
         db.beginTransaction()
         try {
             RecallIndex.deleteMessage(db, id)
             db.delete("messages", "id = ?", arrayOf(id.toString()))
+            removedApprovals = cancelApprovalsForDeletedMessages(db, listOf(id), System.currentTimeMillis())
             invalidateSummaryIfMessageAtOrBeforeWatermark(db, threadId, id)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         refreshDerivedTitle(threadId)
+        return removedApprovals
+    }
+
+    /**
+     * A deleted approval card cancels any still-pending question and any active parked chain.
+     * Returns the affected approval ids so the caller can clear notifications and scheduled runs.
+     */
+    private fun cancelApprovalsForDeletedMessages(
+        db: SQLiteDatabase,
+        messageIds: List<Long>,
+        now: Long,
+    ): List<Long> {
+        if (messageIds.isEmpty()) return emptyList()
+        val approvalIds = messageIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT id FROM approvals WHERE message_id IN ($placeholders)",
+                args,
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        }.distinct()
+        if (approvalIds.isEmpty()) return emptyList()
+
+        val activeCheckpointIds = approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { chunk ->
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT DISTINCT approval_id FROM run_checkpoints " +
+                    "WHERE status = ? AND approval_id IN ($placeholders)",
+                arrayOf(CheckpointStatus.ACTIVE.db()) + args,
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        }.distinct()
+        activeCheckpointIds.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.update(
+                "run_checkpoints",
+                ContentValues().apply { put("status", CheckpointStatus.CANCELLED.db()) },
+                "status = ? AND approval_id IN ($placeholders)",
+                arrayOf(CheckpointStatus.ACTIVE.db()) + args,
+            )
+            db.update(
+                "approvals",
+                ContentValues().apply {
+                    put("status", ApprovalStatus.CANCELLED.db())
+                    put("answer", Approval.OPTION_CANCEL)
+                },
+                "status = ? AND id IN ($placeholders)",
+                arrayOf(ApprovalStatus.ANSWERED.db()) + args,
+            )
+        }
+        approvalIds.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+            val args = chunk.map { it.toString() }.toTypedArray()
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.update(
+                "approvals",
+                ContentValues().apply {
+                    put("status", ApprovalStatus.CANCELLED.db())
+                    put("answered_at", now)
+                    put("answer", Approval.OPTION_CANCEL)
+                },
+                "status = ? AND id IN ($placeholders)",
+                arrayOf(ApprovalStatus.PENDING.db()) + args,
+            )
+        }
+        return approvalIds
     }
 
     /** Direct threads derive their title from their first user message unless the title was explicitly set. */
@@ -479,9 +547,9 @@ open class ChatStore(context: android.content.Context) {
     ).use { if (it.moveToFirst()) it.getLong(0) else null }
 
     /** Deletes exactly the row at [index] (0-based in insertion order), even with duplicate text. */
-    fun deleteMessageAt(threadId: Long, index: Int) {
-        val id = rowIdAt(threadId, index) ?: return
-        deleteMessage(id)
+    fun deleteMessageAt(threadId: Long, index: Int): List<Long> {
+        val id = rowIdAt(threadId, index) ?: return emptyList()
+        return deleteMessage(id)
     }
 
     fun messages(threadId: Long): List<StoredMessage> =
@@ -501,9 +569,10 @@ open class ChatStore(context: android.content.Context) {
 
 
     /** Deletes the row at [index] and every later row in the same thread. */
-    fun deleteFromAt(threadId: Long, index: Int) {
-        val targetId = rowIdAt(threadId, index) ?: return
+    fun deleteFromAt(threadId: Long, index: Int): List<Long> {
+        val targetId = rowIdAt(threadId, index) ?: return emptyList()
         val db = writableDatabase
+        val removedApprovals: List<Long>
         db.beginTransaction()
         try {
             val deletedIds = mutableListOf<Long>()
@@ -517,12 +586,14 @@ open class ChatStore(context: android.content.Context) {
                 "thread_id = ? AND id >= ?",
                 arrayOf(threadId.toString(), targetId.toString()),
             )
+            removedApprovals = cancelApprovalsForDeletedMessages(db, deletedIds, System.currentTimeMillis())
             invalidateSummaryIfMessageAtOrBeforeWatermark(db, threadId, targetId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         refreshDerivedTitle(threadId)
+        return removedApprovals
     }
 
     fun clearAll() {
@@ -662,5 +733,6 @@ open class ChatStore(context: android.content.Context) {
             "summary", "summary_through_message_id", "created_at", "updated_at",
         )
         const val DEFAULT_SEARCH_LIMIT = 5
+        const val SQLITE_IN_CHUNK_SIZE = 500
     }
 }

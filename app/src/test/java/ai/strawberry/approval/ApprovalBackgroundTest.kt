@@ -2,6 +2,9 @@ package ai.strawberry.approval
 
 import ai.strawberry.AppContainer
 import ai.strawberry.StrawberryApp
+import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.RunContext
+import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.ScriptedModel
 import ai.strawberry.schedule.FakeScheduleScheduler
 import ai.strawberry.schedule.RunStatus
@@ -21,11 +24,15 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -165,6 +172,130 @@ class ApprovalBackgroundTest {
         assertEquals(RunStatus.SUCCEEDED, run.status)
         assertEquals(CheckpointStatus.RESUMED, container.approvalStore.checkpointForApproval(approvalId)!!.status)
         assertEquals(expectedNext, container.scheduleStore.get(scheduleId)!!.nextRunAt)
+    }
+
+
+    @Test
+    fun `cancelling a background continuation cancels checkpoint and parked run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())
+        assertTrue(answered is ai.strawberry.store.ApprovalAnswerOutcome.Answered)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val manager = ApprovalManager(
+            approvals = container.approvalStore,
+            agents = container.agentStore,
+            chatStore = container.chatStore,
+            scheduleStore = container.scheduleStore,
+            notifier = container.notifier,
+            presence = ai.strawberry.notify.AppPresence(),
+            chatEvents = ai.strawberry.store.ChatEvents(),
+            scheduler = approvalScheduler,
+            clock = clock,
+            backgroundResume = { _, _, _, _ ->
+                started.complete(Unit)
+                gate.await()
+                ai.strawberry.approval.BackgroundResumeResult.Answer("never delivered")
+            },
+        )
+
+        runBlocking {
+            val job = launch { manager.resumeAnswered(approvalId) }
+            started.await()
+            job.cancelAndJoin()
+        }
+
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.getRun(container.scheduleStore.latestRun(scheduleId)!!.id)!!.status)
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+    }
+
+    @Test
+    fun `deleting an approval card cancels its parked background run and notification`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+
+        val removed = container.chatStore.deleteMessageAt(chatId, 0)
+        container.approvalManager.onApprovalCardsRemoved(removed, "message deleted")
+
+        assertEquals(listOf(approvalId), removed)
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(approvalId)!!.status)
+        assertNotNull(container.approvalStore.get(approvalId)!!.answeredAt)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+    }
+
+    @Test
+    fun `pausing a schedule cancels its parked approval card notification and run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+
+        val pause = container.foregroundScheduleTools().single { it.name == "schedule_pause" }
+        val result = runBlocking {
+            pause.execute(
+                JSONObject().put("id", scheduleId),
+                RunContext(PageCache(), {}, RunInfo(chatId = chatId)),
+            )
+        }
+
+        assertTrue(result.ok)
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(approvalId)!!.status)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+        val card = container.chatStore.messages(chatId).single { it.role == "approval" }
+        assertEquals("Should I report a change?\nCancelled", card.content)
+    }
+
+    @Test
+    fun `deleting a long thread segment cancels its approval without hitting bind limits`() {
+        val agent = container.agentStore.strawberry()
+        repeat(1_100) { index ->
+            container.chatStore.saveMessage(chatId, "user", "bulk $index")
+        }
+        val approval = container.approvalStore.createPending(
+            threadId = chatId,
+            requestingAgentId = agent.id,
+            kind = ApprovalKind.ASK_USER,
+            capability = null,
+            toolName = "ask_user",
+            toolCallId = "call_many",
+            question = "Proceed?",
+            options = listOf("Yes"),
+            expiresAt = fixedInstant.toEpochMilli() + 60_000L,
+            now = fixedInstant.toEpochMilli(),
+            checkpointPayload = { "{}" },
+        )
+
+        val removed = container.chatStore.deleteFromAt(chatId, 0)
+
+        assertEquals(listOf(approval.id), removed)
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(approval.id)!!.status)
+        assertNotNull(container.approvalStore.get(approval.id)!!.answeredAt)
+        assertTrue(container.chatStore.messages(chatId).isEmpty())
+    }
+
+    @Test
+    fun `deleting a thread cancels its parked background run and notification`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+
+        container.approvalManager.deleteThread(chatId)
+
+        assertNull(container.chatStore.thread(chatId))
+        assertNull(container.approvalStore.get(approvalId))
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
     }
 
     @Test
