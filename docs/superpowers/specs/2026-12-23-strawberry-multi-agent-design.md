@@ -33,7 +33,7 @@ In scope:
 Out of scope for this design/phase:
 
 - Visual design, layout polish, and final navigation patterns for the new UI.
-- Vector/embedding RAG or semantic search over old messages (recall tools use text search; see History recall).
+- Embedding models, vector indexes, or embedding-based RAG. Chat recall is in scope as deterministic text search and thread listing (see History recall).
 - AI-generated avatar images (avatars are auto-picked emoji + color; photo/other overrides can come later).
 - Per-agent tool enable/disable UI and custom tool configuration.
 - Free-form text answers to approvals (fixed options + Cancel only).
@@ -110,10 +110,13 @@ The context builder renders the thread with speaker labels: user messages as use
 
 ### History recall
 
-Agents get two tools to answer questions about their own past conversations without bloating context:
+Agents get three deterministic tools to answer questions about their own past conversations without bloating context. No embedding model, vector index, or semantic search is involved.
 
-- `search_history(query)` — text search over threads the calling agent owns (direct) or is currently a member of (group), including messages and thread summaries. Returns a small number of hits with thread id, title, date, and short matching snippets.
+- `search_history(query)` — text search (SQLite FTS where available, `LIKE` fallback) over messages and thread summaries in threads the calling agent owns (direct) or is currently a member of (group). Returns a small number of hits with thread id, title, date, and short matching snippets.
+- `list_threads()` — lists the agent's owned direct threads and group threads it belongs to, newest activity first, with title, last-activity date, and a short summary snippet (never the full transcript). This lets the agent find a thread even when the user's wording does not match keywords in it.
 - `open_thread(thread_id)` — returns that thread's title, summary (if any), and a capped window of recent messages within a fixed token limit (for an owned/member thread only).
+
+The agent prompt tells it to use these tools whenever the user refers to something from an earlier conversation that is not in the current thread (e.g. "what is that quiz about?" in a new chat): search first, fall back to listing recent threads, then open the matching thread.
 
 Recall results are clipped and budgeted like any other tool result and exist only for that run. Another agent's private direct threads are never searchable. If a thread is deleted or the agent loses membership, it disappears from recall.
 
@@ -220,7 +223,7 @@ New tools:
 - `delegate(agent, task)` — visible @mention and delegated run in the same thread (rules under Orchestration).
 - `ask_user(question, options[])` — approval-card question (always Cancel available).
 - `spawn_agent(proposed name/avatar/description/instructions, task)` — approval-gated agent creation; returns once the new agent's main thread has the task assigned.
-- `search_history(query)`, `open_thread(thread_id)` — own-thread recall (rules under Context management).
+- `search_history(query)`, `list_threads()`, `open_thread(thread_id)` — own-thread recall (rules under Context management).
 - Calendar tools — list calendars/events, create/update events (read/write gated by `calendar_read`/`calendar_write`). Uses Android CalendarContract with existing runtime calendar permission handling. Per-event colors are provider-dependent: verify writable color support on the device during planning; if the provider ignores per-event colors, fall back to dedicated color-group calendars (e.g. Exams red, Quizzes green) and report which mechanism was used in the tool result.
 
 Team directory and memory are prompt context, not tools. The auto-router and summarizer are internal runtime calls, not agent tools.
@@ -282,7 +285,7 @@ Key test areas:
 - Orchestration: direct run, user @mention ordering, router success/invalid fallback, delegation visibility and tool result return, nested delegation limits/loop refusal, temp participant rules in direct vs group, summary/context rendering with speaker labels, stop cancels chain.
 - Approvals: ask_user card/options/cancel, policy gates and grants, spawn approval (create vs cancel), expiry laziness and late-answer rejection, checkpoint persistence and resume in foreground/background, notification clearing.
 - Memory: explicit `remember` scopes, note extraction after runs, sweep merging shared + per-agent with supersede/dedupe, failed sweep leaves notes pending, memory visibility isolation.
-- Recall: search scope only owned/member threads, snippet caps, removal from group revokes access.
+- Recall: text search/list/open scope only owned/member threads, snippet caps, removal from group revokes access, no embedding dependency.
 - Schedules: owner agent identity/memory applied on background run, target thread delivery, existing schedule migration, approval parking during background run.
 - Strawberry: default chat direct run, spawn proposal driven by a lazy user request, supervisor not involved in ordinary agent-to-agent delegation.
 
