@@ -10,6 +10,7 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,6 +131,58 @@ class ThreadCompactorTest {
         assertTrue(ThreadCompactor(store, agents, retry) { "small" }.compactIfNeeded(thread.id))
         assertEquals("Retried summary", store.thread(thread.id)!!.summary)
         assertTrue(retry.requests.single().messages.last().content.contains("Stable summary"))
+    }
+
+    @Test
+    fun `long thread catches up through multiple summarizer chunks and keeps the recent tail`() = runBlocking {
+        val agent = agents.create("Alpha", "Helps.", "Job.", modelId = "small")
+        val thread = store.createMainThread(agent.id)
+        saveLongConversation(thread.id, agent.id, 24, "old")
+        val steps = (1..12).map { ScriptedModel.Step.Answer("Catch-up summary $it") }.toTypedArray()
+        val model = ScriptedModel(*steps)
+        val compactor = ThreadCompactor(store, agents, model) { "small" }
+
+        assertTrue(compactor.compactIfNeeded(thread.id))
+
+        assertTrue("expected multiple summarizer passes", model.requests.size > 1)
+        assertFalse(compactor.needsCompaction(thread.id))
+        assertTrue(
+            model.requests[1].messages.last().content
+                .contains("Previous summary:\nCatch-up summary 1"),
+        )
+        val updated = store.thread(thread.id)!!
+        assertNotNull(updated.summaryThroughMessageId)
+        assertEquals("Catch-up summary ${model.requests.size}", updated.summary)
+        val rows = store.messageRows(thread.id)
+        assertEquals(24, rows.size)
+        val watermark = updated.summaryThroughMessageId!!
+        val tail = rows.filter { it.id > watermark }
+        assertTrue(tail.isNotEmpty())
+        assertTrue(tail.last().message.content.contains("old-24"))
+        val names = agents.list().associate { it.id to it.name }
+        val usable = ContextBudget.usableWindow(ModelCatalog.contextWindow("small"))
+        val tailTokens = tail.sumOf { row ->
+            val rendered = TranscriptRenderer.toChatMessage(-1L, names, row.message)!!
+            ContextBudget.estimateMessageTokens(rendered)
+        }
+        assertTrue(tailTokens <= ContextBudget.compactionThreshold(usable))
+
+        // The assembler sees the catch-up summary and the entire remaining tail, with no gap.
+        val assembled = ContextAssembler().assemble(
+            agentId = agent.id,
+            speakerNames = names,
+            baseSystemPrompt = "base",
+            toolSchemas = JSONArray(),
+            contextWindow = 2_000,
+            summary = updated.summary,
+            summaryThroughMessageId = watermark,
+            historyMessages = rows,
+            turnText = "next",
+            turnImages = emptyList(),
+        )
+        assertTrue(assembled.estimatedInputTokens <= usable)
+        assertEquals(tail.size, assembled.history.size)
+        assertTrue(assembled.history.last().content.contains("old-24"))
     }
 
     @Test

@@ -106,6 +106,57 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `v3 database upgrade backfills recall fts for existing messages`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        val dbFile = app.getDatabasePath("strawberry.db")
+        dbFile.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v3 ->
+            v3.execSQL(
+                "CREATE TABLE threads (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "kind TEXT NOT NULL, " +
+                    "title TEXT NOT NULL, " +
+                    "owner_agent_id INTEGER, " +
+                    "is_main INTEGER NOT NULL DEFAULT 0, " +
+                    "created_at INTEGER NOT NULL, " +
+                    "updated_at INTEGER NOT NULL)",
+            )
+            v3.execSQL(
+                "CREATE TABLE messages (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "thread_id INTEGER NOT NULL, " +
+                    "sender_agent_id INTEGER, " +
+                    "role TEXT NOT NULL, " +
+                    "content TEXT NOT NULL, " +
+                    "attachment_path TEXT, " +
+                    "attachment_mime TEXT)",
+            )
+            v3.execSQL(
+                "INSERT INTO threads (id, kind, title, owner_agent_id, is_main, created_at, updated_at) " +
+                    "VALUES (1, 'direct', 'Legacy thread', 1, 1, 1, 1)",
+            )
+            v3.execSQL(
+                "INSERT INTO messages (id, thread_id, sender_agent_id, role, content) " +
+                    "VALUES (1, 1, NULL, 'user', 'legacy nebula question')",
+            )
+            v3.version = 3
+        }
+
+        val store = ChatStore(app)
+        val hits = store.searchHistory(1, "nebula")
+
+        assertEquals(1, hits.size)
+        assertEquals(1, hits.single().threadId)
+        assertEquals("message", hits.single().source)
+        val ftsCount = store.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM recall_fts WHERE body MATCH ?",
+            arrayOf("nebula"),
+        ).use { if (it.moveToFirst()) it.getInt(0) else -1 }
+        assertEquals(1, ftsCount)
+    }
+
+    @Test
     fun `summaries derive title preview answered and source count newest first`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val older = store.newChat()

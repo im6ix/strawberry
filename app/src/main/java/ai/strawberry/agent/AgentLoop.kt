@@ -18,7 +18,16 @@ class AgentLoop(
     private val cache: PageCache = PageCache(),
     private val systemPrompt: String = SystemPrompt.text(ZonedDateTime.now()),
     private val runInfo: (String) -> RunInfo = { RunInfo() },
+    private val providedToolSchemas: JSONArray? = null,
 ) {
+
+    private class BudgetedPrompt(
+        var system: ChatMessage,
+        val history: MutableList<ChatMessage>,
+        var turn: ChatMessage,
+        val inRun: MutableList<ChatMessage>,
+        var tools: JSONArray,
+    )
 
     suspend fun run(
         model: String,
@@ -26,19 +35,29 @@ class AgentLoop(
         history: List<ChatMessage>,
         emit: (LoopEvent) -> Unit,
     ): String {
-        val messages = mutableListOf(ChatMessage("system", systemPrompt))
-        messages += history
-        messages += turn
-        val tools = registry.schemas()
+        val baseTools = providedToolSchemas ?: registry.schemas()
         val usableTokens = ContextBudget.usableWindow(ModelCatalog.contextWindow(model))
         val toolResultLimit = ContextBudget.toolResultTokenLimit(usableTokens)
         val ctx = RunContext(cache, { emit(it) }, runInfo(model))
+        val prompt = BudgetedPrompt(
+            system = ChatMessage("system", systemPrompt),
+            history = history.toMutableList(),
+            turn = turn,
+            inRun = mutableListOf(),
+            tools = baseTools,
+        )
         var executed = 0
         var lastText = ""
 
         while (true) {
-            fitToolResultsToBudget(messages, tools, usableTokens)
-            val result = client.streamChat(ChatRequest(model, messages.toList(), tools)) { event ->
+            fitToBudget(prompt, baseTools, usableTokens)
+            val messages = buildList {
+                add(prompt.system)
+                addAll(prompt.history)
+                add(prompt.turn)
+                addAll(prompt.inRun)
+            }
+            val result = client.streamChat(ChatRequest(model, messages, prompt.tools)) { event ->
                 if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
             }
             lastText = result.content
@@ -46,56 +65,160 @@ class AgentLoop(
             // A truncated or empty stream is a valid (possibly empty) answer, never a crash.
             if (result.toolCalls.isEmpty()) return done(result.content, ctx, emit)
 
-            messages += ChatMessage("assistant", result.content, toolCalls = result.toolCalls)
+            prompt.inRun += ChatMessage("assistant", result.content, toolCalls = result.toolCalls)
 
             for (call in result.toolCalls) {
                 if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
                 executed++
                 val toolResult = dispatch(call, ctx, emit)
                 val content = ContextBudget.clipText(toolResult.json.toString(), toolResultLimit)
-                messages += ChatMessage("tool", content, toolCallId = call.id)
+                prompt.inRun += ChatMessage("tool", content, toolCallId = call.id)
 
                 if (executed == maxToolCalls - 1) {
                     emit(LoopEvent.WrapUpNotice)
-                    messages += ChatMessage("user", SystemPrompt.wrapUpNotice)
+                    prompt.inRun += ChatMessage("user", SystemPrompt.wrapUpNotice)
                 }
                 if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
             }
         }
     }
 
-    /** Clips the oldest in-run tool results first when a tool loop would overflow the window. */
-    private fun fitToolResultsToBudget(
-        messages: MutableList<ChatMessage>,
-        tools: JSONArray,
+    /**
+     * Enforces the usable window on every model request. Transient in-run tool payloads are
+     * clipped and old in-run exchanges dropped first; then old history, oversized fixed
+     * system/turn content, and finally tool schemas are fitted so no request can exceed budget.
+     */
+    private fun fitToBudget(
+        prompt: BudgetedPrompt,
+        baseTools: JSONArray,
         usableTokens: Int,
     ) {
-        val toolsTokens = ContextBudget.estimateToolSchemasTokens(tools)
-        var total = ContextBudget.estimateMessagesTokens(messages) + toolsTokens
+        prompt.tools = ContextBudget.fitToolSchemas(
+            baseTools,
+            ContextBudget.toolSchemaTokenCap(usableTokens),
+        )
+        var total = estimatePromptTokens(prompt)
         if (total <= usableTokens) return
-        var changed = true
-        while (total > usableTokens && changed) {
-            changed = false
-            for (i in messages.indices) {
-                val message = messages[i]
-                if (message.role != "tool") continue
-                val currentTokens = ContextBudget.estimateMessageTokens(message)
-                val contentTokens = (currentTokens - ContextBudget.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(0)
-                val minTokens = MIN_TOOL_CONTENT_TOKENS
-                if (contentTokens <= minTokens) continue
-                val over = total - usableTokens
-                val desired = (contentTokens - over).coerceAtLeast(minTokens)
-                val target = if (desired >= contentTokens) contentTokens / 2 else desired
-                val clipped = ContextBudget.clipText(message.content, target.coerceAtLeast(minTokens))
-                if (clipped != message.content) {
-                    messages[i] = message.copy(content = clipped)
-                    changed = true
-                    total = ContextBudget.estimateMessagesTokens(messages) + toolsTokens
-                    if (total <= usableTokens) return
+
+        // 1. Clip tool results oldest-first, then assistant text and tool-call arguments.
+        total = clipInRunContent(prompt, total, usableTokens)
+        if (total <= usableTokens) return
+
+        // 2. Drop oldest whole in-run exchanges (assistant call plus its tool results).
+        while (total > usableTokens && prompt.inRun.isNotEmpty()) {
+            val end = firstInRunGroupEnd(prompt.inRun)
+            prompt.inRun.subList(0, end).clear()
+            total = estimatePromptTokens(prompt)
+        }
+        if (total <= usableTokens) return
+
+        // 3. Fit system prompt and current turn into the space left after tool schemas.
+        val fixedBudget = (usableTokens - ContextBudget.estimateToolSchemasTokens(prompt.tools))
+            .coerceAtLeast(0)
+        val systemTokens = ContextBudget.estimateMessageTokens(prompt.system)
+        val turnTokens = ContextBudget.estimateMessageTokens(prompt.turn)
+        val (systemBudget, turnBudget) = ContextBudget.splitBudget(
+            systemTokens,
+            turnTokens,
+            fixedBudget,
+        )
+        if (systemTokens > systemBudget) {
+            prompt.system = prompt.system.copy(
+                content = ContextBudget.clipText(
+                    prompt.system.content,
+                    (systemBudget - ContextBudget.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(0),
+                ),
+            )
+        }
+        if (turnTokens > turnBudget) {
+            prompt.turn = ContextBudget.clipMessage(prompt.turn, turnBudget)
+        }
+        total = estimatePromptTokens(prompt)
+        if (total <= usableTokens) return
+
+        // 4. Drop oldest verbatim history messages until the request fits.
+        while (total > usableTokens && prompt.history.isNotEmpty()) {
+            prompt.history.removeAt(0)
+            total = estimatePromptTokens(prompt)
+        }
+        if (total <= usableTokens) return
+
+        // 5. Last resort: fit tool schemas to the remaining message budget.
+        val messageTokens = ContextBudget.estimateMessageTokens(prompt.system) +
+            ContextBudget.estimateMessagesTokens(prompt.history) +
+            ContextBudget.estimateMessageTokens(prompt.turn) +
+            ContextBudget.estimateMessagesTokens(prompt.inRun)
+        prompt.tools = ContextBudget.fitToolSchemas(
+            prompt.tools,
+            (usableTokens - messageTokens).coerceAtLeast(0),
+        )
+    }
+
+    private fun clipInRunContent(
+        prompt: BudgetedPrompt,
+        initialTotal: Int,
+        usableTokens: Int,
+    ): Int {
+        var total = initialTotal
+        for (i in prompt.inRun.indices) {
+            if (total <= usableTokens) break
+            val message = prompt.inRun[i]
+            if (message.role == "tool") {
+                val contentTokens = ContextBudget.estimateTextTokens(message.content)
+                if (contentTokens > 0) {
+                    val target = (contentTokens - (total - usableTokens)).coerceAtLeast(0)
+                    val clipped = ContextBudget.clipText(message.content, target)
+                    if (clipped != message.content) {
+                        prompt.inRun[i] = message.copy(content = clipped)
+                        total = estimatePromptTokens(prompt)
+                    }
+                }
+            } else if (message.role == "assistant") {
+                if (total > usableTokens && message.content.isNotEmpty()) {
+                    val current = prompt.inRun[i]
+                    val contentTokens = ContextBudget.estimateTextTokens(current.content)
+                    val target = (contentTokens - (total - usableTokens)).coerceAtLeast(0)
+                    val clipped = ContextBudget.clipText(current.content, target)
+                    if (clipped != current.content) {
+                        prompt.inRun[i] = current.copy(content = clipped)
+                        total = estimatePromptTokens(prompt)
+                    }
+                }
+                if (total > usableTokens && prompt.inRun[i].toolCalls.isNotEmpty()) {
+                    var calls = prompt.inRun[i].toolCalls
+                    for (j in calls.indices) {
+                        if (total <= usableTokens) break
+                        val call = calls[j]
+                        val argsTokens = ContextBudget.estimateTextTokens(call.args)
+                        if (argsTokens <= 0) continue
+                        val target = (argsTokens - (total - usableTokens)).coerceAtLeast(0)
+                        val clipped = ContextBudget.clipText(call.args, target)
+                        if (clipped != call.args) {
+                            calls = calls.toMutableList().also { it[j] = call.copy(args = clipped) }
+                            prompt.inRun[i] = prompt.inRun[i].copy(toolCalls = calls)
+                            total = estimatePromptTokens(prompt)
+                        }
+                    }
                 }
             }
         }
+        return total
     }
+
+    private fun firstInRunGroupEnd(messages: List<ChatMessage>): Int {
+        if (messages.isEmpty()) return 0
+        if (messages[0].role != "assistant") return 1
+        var i = 1
+        while (i < messages.size && messages[i].role == "tool") i++
+        return i
+    }
+
+    private fun estimatePromptTokens(prompt: BudgetedPrompt): Int =
+        ContextBudget.estimateMessageTokens(prompt.system) +
+            ContextBudget.estimateMessagesTokens(prompt.history) +
+            ContextBudget.estimateMessageTokens(prompt.turn) +
+            ContextBudget.estimateMessagesTokens(prompt.inRun) +
+            ContextBudget.estimateToolSchemasTokens(prompt.tools)
 
     private suspend fun dispatch(
         call: PendingToolCall,
@@ -139,7 +262,6 @@ class AgentLoop(
     companion object {
         /** Hard budget of tool calls per run; enough for multi-hop research without runaway loops. */
         const val DEFAULT_MAX_TOOL_CALLS = 60
-        private const val MIN_TOOL_CONTENT_TOKENS = 32
         private const val CAP_ANSWER = "I reached the browsing step limit before finishing. Try a narrower request."
     }
 }

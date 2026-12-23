@@ -1,6 +1,7 @@
 package ai.strawberry.agent
 
 import ai.strawberry.net.ChatMessage
+import ai.strawberry.net.PendingToolCall
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.StoredThreadMessage
 import org.json.JSONArray
@@ -36,6 +37,21 @@ class ContextAssemblerTest {
         assertEquals(
             "abcdefghi…",
             ContextBudget.clipChars("abcdefghijklmno", 10),
+        )
+    }
+
+    @Test
+    fun `estimator counts tool call arguments and ids`() {
+        val plain = ChatMessage("assistant", "")
+        val withArgs = ChatMessage(
+            "assistant",
+            "",
+            toolCalls = listOf(PendingToolCall(0, "call_1", "visit", "x".repeat(4_000))),
+        )
+
+        assertTrue(
+            ContextBudget.estimateMessageTokens(withArgs) -
+                ContextBudget.estimateMessageTokens(plain) >= 1_150,
         )
     }
 
@@ -202,6 +218,90 @@ class ContextAssemblerTest {
 
         assertTrue(assembled.systemPrompt.contains("Older summarized state"))
         assertEquals(listOf("after one", "after two"), assembled.history.map { it.content })
+    }
+
+    @Test
+    fun `oversized system prompt and current turn are clipped to fit the budget`() {
+        val assembled = ContextAssembler().assemble(
+            agentId = 1L,
+            speakerNames = emptyMap(),
+            baseSystemPrompt = "system ".repeat(4_000),
+            toolSchemas = toolSchemas,
+            contextWindow = 1_000,
+            summary = null,
+            summaryThroughMessageId = null,
+            historyMessages = emptyList(),
+            turnText = "question ".repeat(4_000),
+            turnImages = emptyList(),
+        )
+        val usable = ContextBudget.usableWindow(1_000)
+
+        assertTrue(assembled.estimatedInputTokens <= usable)
+        assertEquals(
+            assembled.estimatedInputTokens,
+            ContextBudget.estimateMessageTokens(ChatMessage("system", assembled.systemPrompt)) +
+                ContextBudget.estimateToolSchemasTokens(assembled.toolSchemas) +
+                ContextBudget.estimateMessageTokens(assembled.turn) +
+                ContextBudget.estimateMessagesTokens(assembled.history),
+        )
+        assertTrue(assembled.systemPrompt.contains("[truncated]"))
+        assertTrue(assembled.turn.content.contains("[truncated]"))
+        assertTrue(assembled.history.isEmpty())
+    }
+
+    @Test
+    fun `oversized tool schemas are trimmed without overflowing the budget`() {
+        val hugeTools = JSONArray()
+            .put(toolSchemas.get(0))
+            .put(
+                JSONObject()
+                    .put("type", "function")
+                    .put(
+                        "function",
+                        JSONObject()
+                            .put("name", "huge")
+                            .put("description", "x".repeat(10_000)),
+                    ),
+            )
+        val assembled = ContextAssembler().assemble(
+            agentId = 1L,
+            speakerNames = emptyMap(),
+            baseSystemPrompt = "base",
+            toolSchemas = hugeTools,
+            contextWindow = 1_000,
+            summary = null,
+            summaryThroughMessageId = null,
+            historyMessages = emptyList(),
+            turnText = "turn",
+            turnImages = emptyList(),
+        )
+
+        assertTrue(assembled.estimatedInputTokens <= ContextBudget.usableWindow(1_000))
+        assertEquals(1, assembled.toolSchemas.length())
+        assertTrue(assembled.toolSchemas.toString().contains("search_history"))
+    }
+
+    @Test
+    fun `oversized summary still leaves room for recent verbatim tail`() {
+        val rows = (1L..3L).map { id ->
+            StoredThreadMessage(id, StoredMessage("user", "message $id"))
+        }
+        val assembled = ContextAssembler().assemble(
+            agentId = 1L,
+            speakerNames = emptyMap(),
+            baseSystemPrompt = "base",
+            toolSchemas = toolSchemas,
+            contextWindow = 1_000,
+            summary = "detail ".repeat(1_000),
+            summaryThroughMessageId = 1L,
+            historyMessages = rows,
+            turnText = "turn",
+            turnImages = emptyList(),
+        )
+
+        assertTrue(assembled.estimatedInputTokens <= ContextBudget.usableWindow(1_000))
+        assertTrue(assembled.systemPrompt.contains("Earlier conversation summary:"))
+        assertEquals(listOf("message 2", "message 3"), assembled.history.map { it.content })
     }
 
     @Test

@@ -33,8 +33,20 @@ class ThreadCompactor(
         val transcriptTokenBudget: Int,
     )
 
-    /** Lazily compacts one oldest chunk if the verbatim tail is over the threshold. */
+    /**
+     * Lazily compacts as many oldest chunks as needed for the verbatim tail to fall back under
+     * the threshold. If a summarizer call fails, progress already committed is kept and the
+     * remaining tail is retried on the next lazy/async pass.
+     */
     suspend fun compactIfNeeded(threadId: Long): Boolean {
+        var compacted = false
+        while (compactOnce(threadId)) {
+            compacted = true
+        }
+        return compacted
+    }
+
+    private suspend fun compactOnce(threadId: Long): Boolean {
         val thread = store.thread(threadId) ?: return false
         val rows = store.messageRows(threadId)
         val plan = buildPlan(thread, rows) ?: return false

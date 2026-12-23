@@ -78,6 +78,7 @@ data class AssembledContext(
     val estimatedInputTokens: Int,
     val tailTokens: Int,
     val droppedHistoryMessages: Int,
+    val toolSchemas: JSONArray = JSONArray(),
 )
 
 /**
@@ -99,10 +100,35 @@ class ContextAssembler {
         turnImages: List<String>,
     ): AssembledContext {
         val usableTokens = ContextBudget.usableWindow(contextWindow)
-        val turn = ChatMessage("user", turnText, images = turnImages)
-        val toolsTokens = ContextBudget.estimateToolSchemasTokens(toolSchemas)
-        val turnTokens = ContextBudget.estimateMessageTokens(turn)
-        val baseSystemTokens = ContextBudget.estimateTextTokens(baseSystemPrompt)
+        val effectiveTools = ContextBudget.fitToolSchemas(
+            toolSchemas,
+            ContextBudget.toolSchemaTokenCap(usableTokens),
+        )
+        val toolsTokens = ContextBudget.estimateToolSchemasTokens(effectiveTools)
+
+        val requestedSystemTokens = ContextBudget.MESSAGE_OVERHEAD_TOKENS +
+            ContextBudget.estimateTextTokens(baseSystemPrompt)
+        val requestedTurn = ChatMessage("user", turnText, images = turnImages)
+        val requestedTurnTokens = ContextBudget.estimateMessageTokens(requestedTurn)
+        val budgetForSystemAndTurn = (usableTokens - toolsTokens).coerceAtLeast(0)
+        val (systemBudget, turnBudget) = ContextBudget.splitBudget(
+            requestedSystemTokens,
+            requestedTurnTokens,
+            budgetForSystemAndTurn,
+        )
+        val baseSystem = if (requestedSystemTokens <= systemBudget) {
+            baseSystemPrompt
+        } else {
+            ContextBudget.clipText(
+                baseSystemPrompt,
+                (systemBudget - ContextBudget.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(0),
+            )
+        }
+        val turn = if (requestedTurnTokens <= turnBudget) {
+            requestedTurn
+        } else {
+            ContextBudget.clipMessage(requestedTurn, turnBudget)
+        }
 
         val validSummary = !summary.isNullOrBlank() && summaryThroughMessageId != null &&
             !(
@@ -119,26 +145,42 @@ class ContextAssembler {
         val summaryPrefix = "\n\nEarlier conversation summary:\n"
         var summaryText = if (validSummary) summary.trim() else null
         if (!summaryText.isNullOrEmpty()) {
-            val availableForSummary = usableTokens -
-                baseSystemTokens -
-                toolsTokens -
-                turnTokens -
-                ContextBudget.estimateTextTokens(summaryPrefix)
+            val baseSystemTokens = ContextBudget.estimateMessageTokens(ChatMessage("system", baseSystem))
+            val turnTokens = ContextBudget.estimateMessageTokens(turn)
+            val availableAfterFixed = usableTokens - toolsTokens - baseSystemTokens - turnTokens
+            val availableForSummary = availableAfterFixed - ContextBudget.estimateTextTokens(summaryPrefix)
             if (availableForSummary <= 0) {
                 summaryText = null
-            } else if (ContextBudget.estimateTextTokens(summaryText) > availableForSummary) {
-                summaryText = ContextBudget.clipText(summaryText, availableForSummary)
-                    .takeIf { it.isNotBlank() }
+            } else {
+                val desiredTailTokens = renderedTokens(agentId, speakerNames, tailRows)
+                val reserveForTail = if (tailRows.isEmpty()) {
+                    0
+                } else {
+                    minOf(
+                        desiredTailTokens,
+                        ContextBudget.verbatimTarget(usableTokens),
+                        availableForSummary / 2,
+                    ).coerceAtLeast(0)
+                }
+                val maxSummaryTokens = (availableForSummary - reserveForTail).coerceAtLeast(0)
+                if (maxSummaryTokens <= 0) {
+                    summaryText = null
+                } else if (ContextBudget.estimateTextTokens(summaryText) > maxSummaryTokens) {
+                    summaryText = ContextBudget.clipText(summaryText, maxSummaryTokens)
+                        .takeIf { it.isNotBlank() }
+                }
             }
         }
         val systemPrompt = if (summaryText.isNullOrBlank()) {
-            baseSystemPrompt
+            baseSystem
         } else {
-            "$baseSystemPrompt$summaryPrefix$summaryText"
+            "$baseSystem$summaryPrefix$summaryText"
         }
 
-        val fixedTokens = ContextBudget.estimateTextTokens(systemPrompt) + toolsTokens + turnTokens
-        var remaining = usableTokens - fixedTokens
+        val fixedTokens = ContextBudget.estimateMessageTokens(ChatMessage("system", systemPrompt)) +
+            toolsTokens +
+            ContextBudget.estimateMessageTokens(turn)
+        var remaining = (usableTokens - fixedTokens).coerceAtLeast(0)
         val selectedNewestFirst = mutableListOf<Pair<StoredThreadMessage, ChatMessage>>()
         var tailTokens = 0
 
@@ -160,6 +202,17 @@ class ContextAssembler {
             estimatedInputTokens = fixedTokens + tailTokens,
             tailTokens = tailTokens,
             droppedHistoryMessages = tailRows.size - selected.size,
+            toolSchemas = effectiveTools,
         )
+    }
+
+    private fun renderedTokens(
+        agentId: Long,
+        speakerNames: Map<Long, String>,
+        rows: List<StoredThreadMessage>,
+    ): Int = rows.sumOf { row ->
+        TranscriptRenderer.toChatMessage(agentId, speakerNames, row.message)
+            ?.let(ContextBudget::estimateMessageTokens)
+            ?: 0
     }
 }

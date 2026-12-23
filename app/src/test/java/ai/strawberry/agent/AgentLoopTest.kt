@@ -412,6 +412,144 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `oversized system prompt and current turn are clipped before the request`() {
+        ModelCatalog.update(listOf(ModelInfo("budget-model", "Budget", 1_000, vision = false)))
+        try {
+            val client = FakeClient { _, _ -> ChatResult("ok", emptyList()) }
+            runSuspending {
+                AgentLoop(
+                    client,
+                    ToolRegistry(emptyList()),
+                    systemPrompt = "system ".repeat(4_000),
+                ).run(
+                    "budget-model",
+                    ChatMessage("user", "question ".repeat(4_000)),
+                    emptyList(),
+                ) { }
+            }
+
+            val request = client.requests.single()
+            val total = ContextBudget.estimateMessagesTokens(request.messages) +
+                ContextBudget.estimateToolSchemasTokens(request.tools)
+            assertTrue(total <= ContextBudget.usableWindow(1_000))
+            assertTrue(request.messages.first().content.contains("[truncated]"))
+            assertTrue(request.messages.last().content.contains("[truncated]"))
+        } finally {
+            ModelCatalog.clear()
+        }
+    }
+
+    @Test
+    fun `oversized current turn preserves a normal system prompt`() {
+        ModelCatalog.update(listOf(ModelInfo("budget-model", "Budget", 1_000, vision = false)))
+        try {
+            val client = FakeClient { _, _ -> ChatResult("ok", emptyList()) }
+            runSuspending {
+                AgentLoop(
+                    client,
+                    ToolRegistry(emptyList()),
+                    systemPrompt = "keep me",
+                ).run(
+                    "budget-model",
+                    ChatMessage("user", "question ".repeat(4_000)),
+                    emptyList(),
+                ) { }
+            }
+
+            val request = client.requests.single()
+            val total = ContextBudget.estimateMessagesTokens(request.messages) +
+                ContextBudget.estimateToolSchemasTokens(request.tools)
+            assertTrue(total <= ContextBudget.usableWindow(1_000))
+            assertEquals("keep me", request.messages.first().content)
+            assertTrue(request.messages.last().content.contains("[truncated]"))
+        } finally {
+            ModelCatalog.clear()
+        }
+    }
+
+    @Test
+    fun `long tool loop stays within budget by clipping and dropping old exchanges`() {
+        ModelCatalog.update(listOf(ModelInfo("budget-model", "Budget", 1_000, vision = false)))
+        try {
+            val tool = FakeTool("visit") { _, _ ->
+                ToolResult(true, JSONObject().put("text", "x".repeat(5_000)))
+            }
+            val client = FakeClient { n, _ ->
+                if (n < 12) {
+                    ChatResult("", listOf(call("call_$n", "visit")))
+                } else {
+                    ChatResult("done", emptyList())
+                }
+            }
+            val answer = runSuspending {
+                AgentLoop(
+                    client,
+                    ToolRegistry(listOf(tool)),
+                    maxToolCalls = 20,
+                    cache = PageCache(),
+                    systemPrompt = "system prompt",
+                ).run(
+                    "budget-model",
+                    ChatMessage("user", "go"),
+                    emptyList(),
+                ) { }
+            }
+
+            assertEquals("done", answer)
+            assertTrue(client.requests.size > 5)
+            val usable = ContextBudget.usableWindow(1_000)
+            for (request in client.requests) {
+                val total = ContextBudget.estimateMessagesTokens(request.messages) +
+                    ContextBudget.estimateToolSchemasTokens(request.tools)
+                assertTrue("request ${client.requests.indexOf(request)} over budget: $total > $usable", total <= usable)
+            }
+        } finally {
+            ModelCatalog.clear()
+        }
+    }
+
+    @Test
+    fun `oversized tool call arguments are counted and clipped in later requests`() {
+        ModelCatalog.update(listOf(ModelInfo("budget-model", "Budget", 1_000, vision = false)))
+        try {
+            val hugeArgs = JSONObject().put("text", "x".repeat(10_000)).toString()
+            val tool = FakeTool("visit") { _, _ -> ToolResult(true, JSONObject().put("ok", true)) }
+            val client = FakeClient { n, _ ->
+                if (n == 0) {
+                    ChatResult("", listOf(call("call_1", "visit", hugeArgs)))
+                } else {
+                    ChatResult("done", emptyList())
+                }
+            }
+            val answer = runSuspending {
+                AgentLoop(
+                    client,
+                    ToolRegistry(listOf(tool)),
+                    cache = PageCache(),
+                    systemPrompt = "system prompt",
+                ).run(
+                    "budget-model",
+                    ChatMessage("user", "go"),
+                    emptyList(),
+                ) { }
+            }
+
+            assertEquals("done", answer)
+            assertEquals(2, client.requests.size)
+            val second = client.requests[1]
+            val total = ContextBudget.estimateMessagesTokens(second.messages) +
+                ContextBudget.estimateToolSchemasTokens(second.tools)
+            assertTrue(total <= ContextBudget.usableWindow(1_000))
+            val assistant = second.messages.first { it.role == "assistant" }
+            val recordedArgs = assistant.toolCalls.single().args
+            assertTrue(recordedArgs.length < hugeArgs.length)
+            assertTrue(recordedArgs.contains("[truncated]"))
+        } finally {
+            ModelCatalog.clear()
+        }
+    }
+
+    @Test
     fun `cancellation during tool execution terminates the loop`() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val tool = FakeTool("visit") { _, _ ->

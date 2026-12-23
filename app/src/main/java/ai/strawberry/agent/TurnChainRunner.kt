@@ -261,6 +261,7 @@ class TurnChainRunner(
             cache = cache,
             systemPrompt = assembled.systemPrompt,
             runInfo = { runInfo },
+            providedToolSchemas = assembled.toolSchemas,
         )
         val answer = loop.run(model, assembled.turn, assembled.history, emit)
         if (store.threadExists(thread.id)) {
