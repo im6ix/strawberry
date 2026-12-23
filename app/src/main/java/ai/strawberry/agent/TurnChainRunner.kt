@@ -12,7 +12,6 @@ import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
 import java.time.Clock
 import java.time.ZoneId
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,8 +52,6 @@ class TurnChainRunner(
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
 
-    private val threadLocks = ConcurrentHashMap<Long, Mutex>()
-
     suspend fun run(
         threadId: Long,
         prompt: String,
@@ -62,7 +59,7 @@ class TurnChainRunner(
         attachmentMime: String? = null,
         saveUserMessage: Boolean = true,
         emit: (LoopEvent) -> Unit = {},
-    ): TurnChainResult = threadLocks.getOrPut(threadId) { Mutex() }.withLock {
+    ): TurnChainResult = lockFor(threadId).withLock {
         runLocked(
             threadId = threadId,
             prompt = prompt,
@@ -71,6 +68,11 @@ class TurnChainRunner(
             saveUserMessage = saveUserMessage,
             emit = emit,
         )
+    }
+
+    private fun lockFor(threadId: Long): Mutex {
+        val slot = ((threadId and Long.MAX_VALUE) % THREAD_LOCKS.size).toInt()
+        return THREAD_LOCKS[slot]
     }
 
     private suspend fun runLocked(
@@ -217,6 +219,7 @@ class TurnChainRunner(
             clock = clock,
             agentId = agent.id,
             threadId = thread.id,
+            isGroupThread = thread.kind == ThreadKind.GROUP,
             delegate = { targetName, task ->
                 handleDelegate(
                     caller = agent,
@@ -290,7 +293,11 @@ class TurnChainRunner(
                 images = emptyList(),
                 chain = chain,
                 turnCounter = turnCounter,
-                emit = emit,
+                emit = { event ->
+                    // Keep nested streaming out of the root answer; its final message is persisted
+                    // as a visible thread message and returned to the caller as the tool result.
+                    if (event !is LoopEvent.AnswerDelta && event !is LoopEvent.Done) emit(event)
+                },
             )
             ToolResult(
                 true,
@@ -336,6 +343,8 @@ class TurnChainRunner(
     }
 
     companion object {
+        private const val THREAD_LOCK_STRIPES = 64
+        private val THREAD_LOCKS = Array(THREAD_LOCK_STRIPES) { Mutex() }
         const val MAX_DELEGATION_DEPTH = 3
         const val MAX_AGENT_TURNS = 8
         const val DELEGATE_TOOL = "delegate"

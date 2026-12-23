@@ -103,7 +103,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
             ) {
-                Text("+ New chat", style = MaterialTheme.typography.labelLarge)
+                Text("+ New agent", style = MaterialTheme.typography.labelLarge)
             }
         }
         Spacer(Modifier.height(28.dp))

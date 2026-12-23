@@ -440,13 +440,14 @@ class ScheduledRunExecutorTest {
         val agent = RecordingAgent { "Stale answer." }
         val racingChat = object : ChatStore(app) {
             override fun saveMessage(
-                chatId: Long,
+                threadId: Long,
+                senderAgentId: Long?,
                 role: String,
                 content: String,
                 attachmentPath: String?,
                 attachmentMime: String?,
             ): Long {
-                val id = super.saveMessage(chatId, role, content, attachmentPath, attachmentMime)
+                val id = super.saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
                 val current = store.get(schedule.id)!!
                 store.updateAndCancelActiveRuns(
                     current.copy(
@@ -478,13 +479,14 @@ class ScheduledRunExecutorTest {
         val agent = RecordingAgent { "Answer for cancelled schedule." }
         val racingChat = object : ChatStore(app) {
             override fun saveMessage(
-                chatId: Long,
+                threadId: Long,
+                senderAgentId: Long?,
                 role: String,
                 content: String,
                 attachmentPath: String?,
                 attachmentMime: String?,
             ): Long {
-                val id = super.saveMessage(chatId, role, content, attachmentPath, attachmentMime)
+                val id = super.saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
                 store.delete(schedule.id)
                 return id
             }
@@ -504,7 +506,8 @@ class ScheduledRunExecutorTest {
         val agent = RecordingAgent { "Racing history clear." }
         val racingChat = object : ChatStore(app) {
             override fun saveMessage(
-                chatId: Long,
+                threadId: Long,
+                senderAgentId: Long?,
                 role: String,
                 content: String,
                 attachmentPath: String?,
@@ -513,7 +516,7 @@ class ScheduledRunExecutorTest {
                 // Simulate clearSchedules + clearHistory completing before this save lands.
                 store.clearAll()
                 chatStore.clearAll()
-                return super.saveMessage(chatId, role, content, attachmentPath, attachmentMime)
+                return super.saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
             }
         }
 

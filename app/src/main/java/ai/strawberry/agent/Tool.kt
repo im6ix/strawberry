@@ -25,6 +25,7 @@ data class RunInfo(
     val clock: Clock = Clock.systemDefaultZone(),
     val agentId: Long? = null,
     val threadId: Long? = null,
+    val isGroupThread: Boolean = false,
     val delegate: (suspend (String, String) -> ToolResult)? = null,
 )
 

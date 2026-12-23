@@ -87,6 +87,9 @@ class ScheduleCreateTool(
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
+            if (ctx.info.isGroupThread) {
+                return ToolResult.error("Schedules must be created from a direct chat with one owning agent.")
+            }
             val now = clock.millis()
             val chatId = ctx.info.chatId
                 ?: return ToolResult.error("schedule tools require an active chat")

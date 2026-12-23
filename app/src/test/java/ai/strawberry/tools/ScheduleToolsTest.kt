@@ -163,6 +163,14 @@ class ScheduleToolsTest {
         assertTrue(pastOnce.has("error"))
         assertTrue(pastOnce.getString("error").contains("future", ignoreCase = true))
 
+        val group = call(
+            "schedule_create",
+            createArgs(),
+            info = info().copy(isGroupThread = true),
+        )
+        assertTrue(group.has("error"))
+        assertTrue(group.getString("error").contains("direct chat", ignoreCase = true))
+
         val badBaseline = call(
             "schedule_create",
             createArgs().put(

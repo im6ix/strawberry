@@ -70,6 +70,23 @@ class AgentStoreTest {
     }
 
     @Test
+    fun `create disambiguates duplicate agent names and still creates main threads`() {
+        app.deleteDatabase("strawberry.db")
+        val agents = AgentStore(app)
+        val threads = ChatStore(app)
+
+        val first = agents.create("Calendar", "Manages events.", "Track exams.")
+        val second = agents.create("calendar", "Manages quizzes.", "Track quizzes.")
+
+        assertEquals("Calendar", first.name)
+        assertEquals("calendar 2", second.name)
+        assertTrue(first.id != second.id)
+        assertEquals(first.id, threads.mainThread(first.id).ownerAgentId)
+        assertEquals(second.id, threads.mainThread(second.id).ownerAgentId)
+        assertEquals("Calendar", agents.findByName("calendar")?.name)
+    }
+
+    @Test
     fun `v2 chats and messages migrate into Strawberry threads with assistant attribution`() {
         app.deleteDatabase("strawberry.db")
         val dbFile = app.getDatabasePath("strawberry.db")

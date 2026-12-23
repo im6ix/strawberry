@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 internal object ConversationSchema {
     const val DB_NAME = "strawberry.db"
-    const val DB_VERSION = 3
+    const val DB_VERSION = 4
 
     const val STRAWBERRY_NAME = "Strawberry"
     const val STRAWBERRY_DESCRIPTION =
@@ -51,6 +51,7 @@ internal object ConversationSchema {
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                 "kind TEXT NOT NULL, " +
                 "title TEXT NOT NULL, " +
+                "title_custom INTEGER NOT NULL DEFAULT 0, " +
                 "owner_agent_id INTEGER, " +
                 "is_main INTEGER NOT NULL DEFAULT 0, " +
                 "created_at INTEGER NOT NULL, " +
@@ -76,12 +77,19 @@ internal object ConversationSchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_threads_owner ON threads(owner_agent_id)")
     }
 
-    /** Upgrades v1/v2 single-chat databases and v3 self-heals tables. */
+    /** Upgrades v1/v2 single-chat databases and v3 databases to the custom-title flag. */
     private fun upgrade(db: SQLiteDatabase, oldVersion: Int) {
         if (oldVersion < 3) {
             migrateChatsToThreads(db, oldVersion)
         } else {
             createTables(db)
+        }
+        ensureTitleCustomColumn(db)
+    }
+
+    private fun ensureTitleCustomColumn(db: SQLiteDatabase) {
+        if (tableExists(db, "threads") && !hasColumn(db, "threads", "title_custom")) {
+            db.execSQL("ALTER TABLE threads ADD COLUMN title_custom INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -226,6 +234,7 @@ internal object ConversationSchema {
 
     fun ensureSeeded(db: SQLiteDatabase, now: Long = System.currentTimeMillis()) {
         createTables(db)
+        ensureTitleCustomColumn(db)
         var strawberryId = existingSupervisorId(db) ?: insertStrawberry(db, now)
         ensureStrawberryMainThread(db, strawberryId, now)
         ensureMainThreadForAllDirectAgents(db, now)
@@ -238,8 +247,8 @@ internal object ConversationSchema {
         ).use { it.moveToFirst() }
         if (!exists) {
             db.execSQL(
-                "INSERT INTO threads (kind, title, owner_agent_id, is_main, created_at, updated_at) " +
-                    "VALUES ('direct', ?, ?, 1, ?, ?)",
+                "INSERT INTO threads (kind, title, title_custom, owner_agent_id, is_main, created_at, updated_at) " +
+                    "VALUES ('direct', ?, 1, ?, 1, ?, ?)",
                 arrayOf<Any?>(STRAWBERRY_NAME, strawberryId, now, now),
             )
         } else {
@@ -247,7 +256,10 @@ internal object ConversationSchema {
             // main thread had a built-in title.
             db.update(
                 "threads",
-                android.content.ContentValues().apply { put("title", STRAWBERRY_NAME) },
+                android.content.ContentValues().apply {
+                    put("title", STRAWBERRY_NAME)
+                    put("title_custom", 1)
+                },
                 "kind = 'direct' AND owner_agent_id = ? AND is_main = 1 AND title = ''",
                 arrayOf(strawberryId.toString()),
             )

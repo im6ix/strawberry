@@ -77,7 +77,7 @@ class AppFlowTest {
 
     @Test
     fun `new chat opens chat and back returns home`() {
-        compose.onNodeWithText("+ New chat").performClick()
+        compose.onNodeWithText("+ New agent").performClick()
         compose.onNodeWithText("Chat").assertIsDisplayed()
         compose.onNodeWithContentDescription("Message").assertIsDisplayed()
 
@@ -178,7 +178,7 @@ class AppFlowTest {
 
     @Test
     fun `system back from chat returns home`() {
-        compose.onNodeWithText("+ New chat").performClick()
+        compose.onNodeWithText("+ New agent").performClick()
         compose.onNodeWithText("Chat").assertIsDisplayed()
 
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }

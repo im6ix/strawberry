@@ -63,7 +63,7 @@ class HomeScreenTest {
         }
 
         compose.onNodeWithText("strawberry").assertIsDisplayed()
-        compose.onNodeWithText("+ New chat").assertIsDisplayed()
+        compose.onNodeWithText("+ New agent").assertIsDisplayed()
         compose.onNodeWithText("RECENT CHATS").assertIsDisplayed()
         compose.onNodeWithText("Best mechanical keyboards").assertIsDisplayed()
         compose.onNodeWithText("Weekend in Copenhagen").assertIsDisplayed()
@@ -127,7 +127,7 @@ class HomeScreenTest {
             }
         }
 
-        compose.onNodeWithText("+ New chat").performClick()
+        compose.onNodeWithText("+ New agent").performClick()
         compose.onNodeWithContentDescription("Six, Account & settings").performClick()
 
         assertEquals(1, newChats)

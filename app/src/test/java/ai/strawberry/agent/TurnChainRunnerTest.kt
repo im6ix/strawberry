@@ -1,11 +1,18 @@
 package ai.strawberry.agent
 
+import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ChatResult
+import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -265,6 +272,115 @@ class TurnChainRunnerTest {
         assertTrue(lastTool.content.contains("depth limit"))
         assertTrue(store.messages(thread.id).none { it.senderAgentId == e.id })
         assertEquals("A finished.", result.answers.single().content)
+    }
+
+    @Test
+    fun `delegated streaming stays out of the root event stream`() = runBlocking {
+        val lead = agents.create("Lead", "Lead.", "Lead job.")
+        val helper = agents.create("Helper", "Helper.", "Helper job.")
+        val thread = store.createMainThread(lead.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "delegate",
+                JSONObject().put("agent", "Helper").put("task", "Do helper work"),
+            ),
+            ScriptedModel.Step.Answer("Helper answer."),
+            ScriptedModel.Step.Answer("Lead answer."),
+        )
+        val deltas = mutableListOf<String>()
+
+        runner(model).run(thread.id, "go") { event ->
+            if (event is LoopEvent.AnswerDelta) deltas += event.text
+        }
+
+        assertEquals(listOf("Lead answer."), deltas)
+        assertTrue(store.messages(thread.id).any { it.senderAgentId == helper.id && it.content == "Helper answer." })
+    }
+
+    @Test
+    fun `separate runners serialize runs on the same thread`() = runBlocking {
+        val agent = agents.create("A", "A.", "A job.")
+        val thread = store.createMainThread(agent.id)
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val blocking = object : ChatModel {
+            override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+                firstStarted.complete(Unit)
+                releaseFirst.await()
+                return ChatResult("first", emptyList())
+            }
+        }
+        val secondModel = ScriptedModel(ScriptedModel.Step.Answer("second"))
+        val firstJob = launch(Dispatchers.IO) {
+            TurnChainRunner(
+                store = store,
+                agents = agents,
+                client = blocking,
+                defaultModel = { "model-a" },
+                clock = clock,
+                zone = ZoneOffset.UTC,
+            ).run(thread.id, "one")
+        }
+        firstStarted.await()
+        val secondReady = CompletableDeferred<Unit>()
+        val secondJob = launch(Dispatchers.IO) {
+            secondReady.complete(Unit)
+            TurnChainRunner(
+                store = store,
+                agents = agents,
+                client = secondModel,
+                defaultModel = { "model-a" },
+                clock = clock,
+                zone = ZoneOffset.UTC,
+            ).run(thread.id, "two")
+        }
+        secondReady.await()
+        delay(150)
+        assertTrue(secondModel.requests.isEmpty())
+
+        releaseFirst.complete(Unit)
+        firstJob.join()
+        secondJob.join()
+
+        assertEquals(1, secondModel.requests.size)
+        assertEquals(
+            listOf("one", "two"),
+            store.messages(thread.id).filter { it.role == "user" }.map { it.content },
+        )
+    }
+
+    @Test
+    fun `group thread marks the run as a group for tools`() = runBlocking {
+        val a = agents.create("Alpha", "A.", "A job.")
+        val b = agents.create("Beta", "B.", "B job.")
+        val group = store.createGroupThread(listOf(a.id, b.id), "Team")
+        val flags = mutableListOf<Boolean>()
+        val probe = object : Tool {
+            override val name = "probe"
+            override fun schema(): JSONObject = JSONObject()
+                .put("type", "function")
+                .put("function", JSONObject().put("name", name).put("parameters", JSONObject().put("type", "object")))
+            override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
+                flags += ctx.info.isGroupThread
+                return ToolResult(true, JSONObject())
+            }
+        }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("probe", JSONObject()),
+            ScriptedModel.Step.Answer("ok"),
+        )
+
+        TurnChainRunner(
+            store = store,
+            agents = agents,
+            client = model,
+            defaultModel = { "model-a" },
+            toolFactory = { _, _, _ -> listOf(probe) },
+            clock = clock,
+            zone = ZoneOffset.UTC,
+        ).run(group.id, "@Alpha check")
+
+        assertEquals(listOf(true), flags)
     }
 
     @Test

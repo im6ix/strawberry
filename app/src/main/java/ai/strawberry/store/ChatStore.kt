@@ -105,6 +105,7 @@ open class ChatStore(context: android.content.Context) {
             ContentValues().apply {
                 put("kind", ThreadKind.DIRECT.db())
                 put("title", title)
+                put("title_custom", if (title.isNotBlank()) 1 else 0)
                 put("owner_agent_id", agentId)
                 put("is_main", 1)
                 put("created_at", now)
@@ -131,6 +132,7 @@ open class ChatStore(context: android.content.Context) {
             ContentValues().apply {
                 put("kind", ThreadKind.DIRECT.db())
                 put("title", title.trim())
+                put("title_custom", if (title.isNotBlank()) 1 else 0)
                 put("owner_agent_id", agentId)
                 put("is_main", 0)
                 put("created_at", now)
@@ -163,6 +165,7 @@ open class ChatStore(context: android.content.Context) {
                     put("kind", ThreadKind.GROUP.db())
                     putNull("owner_agent_id")
                     put("title", resolvedTitle)
+                    put("title_custom", 1)
                     put("is_main", 0)
                     put("created_at", now)
                     put("updated_at", now)
@@ -241,6 +244,7 @@ open class ChatStore(context: android.content.Context) {
             "threads",
             ContentValues().apply {
                 put("title", title)
+                put("title_custom", 1)
                 put("updated_at", now)
             },
             "id = ?",
@@ -277,31 +281,52 @@ open class ChatStore(context: android.content.Context) {
         content: String,
         attachmentPath: String? = null,
         attachmentMime: String? = null,
+    ): Long = saveMessage(chatId, null, role, content, attachmentPath, attachmentMime)
+
+    /** Saves a message and updates its thread in one transaction, including optional sender attribution. */
+    open fun saveMessage(
+        threadId: Long,
+        senderAgentId: Long?,
+        role: String,
+        content: String,
+        attachmentPath: String? = null,
+        attachmentMime: String? = null,
     ): Long {
         val db = writableDatabase
-        val id = db.insertOrThrow(
-            "messages",
-            null,
-            ContentValues().apply {
-                put("thread_id", chatId)
-                putNull("sender_agent_id")
-                put("role", role)
-                put("content", content)
-                putNullableString("attachment_path", attachmentPath)
-                putNullableString("attachment_mime", attachmentMime)
-            },
-        )
-        val now = System.currentTimeMillis()
-        val existingTitle = db.rawQuery(
-            "SELECT title FROM threads WHERE id = ? LIMIT 1",
-            arrayOf(chatId.toString()),
-        ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else "" }
-        val values = ContentValues().apply {
-            put("updated_at", now)
-            if (role == "user" && existingTitle.isBlank()) put("title", content.trim())
+        db.beginTransaction()
+        try {
+            val id = db.insertOrThrow(
+                "messages",
+                null,
+                ContentValues().apply {
+                    put("thread_id", threadId)
+                    if (senderAgentId == null) putNull("sender_agent_id") else put("sender_agent_id", senderAgentId)
+                    put("role", role)
+                    put("content", content)
+                    putNullableString("attachment_path", attachmentPath)
+                    putNullableString("attachment_mime", attachmentMime)
+                },
+            )
+            val now = System.currentTimeMillis()
+            val (existingTitle, existingCustom) = db.rawQuery(
+                "SELECT title, title_custom FROM threads WHERE id = ? LIMIT 1",
+                arrayOf(threadId.toString()),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0).orEmpty() to (cursor.getInt(1) != 0) else "" to false
+            }
+            val values = ContentValues().apply {
+                put("updated_at", now)
+                if (role == "user" && existingTitle.isBlank() && !existingCustom) {
+                    put("title", content.trim())
+                    put("title_custom", 0)
+                }
+            }
+            db.update("threads", values, "id = ?", arrayOf(threadId.toString()))
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
         }
-        db.update("threads", values, "id = ?", arrayOf(chatId.toString()))
-        return id
     }
 
     /** Saves an agent-authored message attributed to [senderAgentId]. */
@@ -312,27 +337,7 @@ open class ChatStore(context: android.content.Context) {
         content: String,
         attachmentPath: String? = null,
         attachmentMime: String? = null,
-    ): Long {
-        val id = saveMessage(threadId, role, content, attachmentPath, attachmentMime)
-        if (senderAgentId != null) {
-            writableDatabase.update(
-                "messages",
-                ContentValues().apply { put("sender_agent_id", senderAgentId) },
-                "id = ?",
-                arrayOf(id.toString()),
-            )
-        }
-        return id
-    }
-
-    fun saveMessage(
-        threadId: Long,
-        senderAgentId: Long?,
-        role: String,
-        content: String,
-        attachmentPath: String? = null,
-        attachmentMime: String? = null,
-    ): Long = saveAgentMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
+    ): Long = saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
 
     fun deleteMessage(id: Long) {
         val threadId = readableDatabase.rawQuery(
@@ -343,19 +348,31 @@ open class ChatStore(context: android.content.Context) {
         threadId?.let(::refreshDerivedTitle)
     }
 
-    /** Direct threads (except Strawberry's main thread) derive their title from their first user message. */
+    /** Direct threads derive their title from their first user message unless the title was explicitly set. */
     private fun refreshDerivedTitle(threadId: Long) {
+        data class TitleState(
+            val kind: String,
+            val isMain: Boolean,
+            val titleCustom: Boolean,
+            val isSupervisor: Boolean,
+        )
         val db = writableDatabase
         val thread = db.rawQuery(
-            "SELECT t.kind, t.is_main, a.is_supervisor FROM threads t " +
+            "SELECT t.kind, t.is_main, t.title_custom, a.is_supervisor FROM threads t " +
                 "LEFT JOIN agents a ON a.id = t.owner_agent_id WHERE t.id = ? LIMIT 1",
             arrayOf(threadId.toString()),
         ).use { cursor ->
             if (!cursor.moveToFirst()) return
-            Triple(cursor.getString(0), cursor.getInt(1) != 0, !cursor.isNull(2) && cursor.getInt(2) != 0)
+            TitleState(
+                kind = cursor.getString(0),
+                isMain = cursor.getInt(1) != 0,
+                titleCustom = cursor.getInt(2) != 0,
+                isSupervisor = !cursor.isNull(3) && cursor.getInt(3) != 0,
+            )
         }
-        val (kind, isMain, isSupervisor) = thread
-        if (kind != ThreadKind.DIRECT.db() || (isMain && isSupervisor)) return
+        if (thread.kind != ThreadKind.DIRECT.db() || thread.titleCustom ||
+            (thread.isMain && thread.isSupervisor)
+        ) return
         val title = db.rawQuery(
             "SELECT content FROM messages WHERE thread_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1",
             arrayOf(threadId.toString()),
@@ -542,6 +559,7 @@ open class ChatStore(context: android.content.Context) {
                     ContentValues().apply {
                         put("kind", ThreadKind.DIRECT.db())
                         put("title", if (agentId == strawberryId) ConversationSchema.STRAWBERRY_NAME else "")
+                        put("title_custom", if (agentId == strawberryId) 1 else 0)
                         put("owner_agent_id", agentId)
                         put("is_main", 1)
                         put("created_at", now)

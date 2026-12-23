@@ -200,6 +200,57 @@ class ChatStoreTest {
     }
 
     @Test
+    fun `v3 database adds the custom title flag without losing data`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.deleteDatabase("strawberry.db")
+        val dbFile = app.getDatabasePath("strawberry.db")
+        dbFile.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { v3 ->
+            v3.execSQL(
+                "CREATE TABLE threads (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, " +
+                    "owner_agent_id INTEGER, is_main INTEGER NOT NULL DEFAULT 0, " +
+                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+            )
+            v3.execSQL(
+                "CREATE TABLE messages (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER NOT NULL, " +
+                    "sender_agent_id INTEGER, role TEXT NOT NULL, content TEXT NOT NULL, " +
+                    "attachment_path TEXT, attachment_mime TEXT)",
+            )
+            v3.execSQL(
+                "INSERT INTO threads (id, kind, title, owner_agent_id, is_main, created_at, updated_at) " +
+                    "VALUES (7, 'direct', 'Old prompt', NULL, 0, 42, 42)",
+            )
+            v3.execSQL(
+                "INSERT INTO messages (id, thread_id, sender_agent_id, role, content) " +
+                    "VALUES (1, 7, NULL, 'user', 'Old prompt')",
+            )
+            v3.version = 3
+        }
+
+        val store = ChatStore(app)
+
+        assertEquals("Old prompt", store.thread(7)?.title)
+        store.updateThreadTitle(7, "Pinned")
+        store.deleteMessageAt(7, 0)
+        assertEquals("Pinned", store.summaries().single { it.id == 7L }.title)
+    }
+
+    @Test
+    fun `explicit direct thread title survives deleting the first message`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "first question")
+        store.saveMessage(chat, "assistant", "first answer")
+        store.updateThreadTitle(chat, "Pinned title")
+
+        store.deleteMessageAt(chat, 0)
+
+        assertEquals("Pinned title", store.summaries().single { it.id == chat }.title)
+    }
+
+    @Test
     fun `deleteFromAt with an out-of-range index changes nothing`() {
         val store = ChatStore(RuntimeEnvironment.getApplication())
         val chat = store.newChat()

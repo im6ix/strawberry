@@ -3,6 +3,7 @@ package ai.strawberry.store
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import java.util.Locale
 
 /** Persistent agent identities and the permanent Strawberry supervisor row. */
 class AgentStore(context: Context) {
@@ -69,7 +70,7 @@ class AgentStore(context: Context) {
         createdByAgentId: Long? = null,
         now: Long = System.currentTimeMillis(),
     ): Agent {
-        val cleanName = name.trim().ifEmpty { "Agent" }
+        val cleanName = uniqueName(name.trim().ifEmpty { "Agent" })
         val values = ContentValues().apply {
             put("name", cleanName)
             put("description", description.trim())
@@ -84,16 +85,24 @@ class AgentStore(context: Context) {
             put("created_at", now)
             put("updated_at", now)
         }
-        val id = helper.writableDatabase.insertOrThrow("agents", null, values)
-        // Every agent always has a main direct thread from creation.
-        ConversationSchema.ensureSeeded(helper.writableDatabase, now)
+        val db = helper.writableDatabase
+        var id = 0L
+        db.beginTransaction()
+        try {
+            id = db.insertOrThrow("agents", null, values)
+            // Every agent always has a main direct thread from creation, atomically with the row.
+            ConversationSchema.ensureSeeded(db, now)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         return checkNotNull(get(id)) { "agent $id was not created" }
     }
 
     fun update(agent: Agent): Agent {
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
-            put("name", agent.name.trim().ifEmpty { "Agent" })
+            put("name", uniqueName(agent.name.trim().ifEmpty { "Agent" }, excludeId = agent.id))
             put("description", agent.description.trim())
             put("instructions", agent.instructions.trim())
             put("avatar_emoji", agent.avatarEmoji)
@@ -114,6 +123,17 @@ class AgentStore(context: Context) {
         )
         check(updated == 1) { "agent ${agent.id} was not found" }
         return checkNotNull(get(agent.id))
+    }
+
+    private fun uniqueName(base: String, excludeId: Long? = null): String {
+        val taken = list()
+            .filter { it.id != excludeId }
+            .map { it.name.trim().lowercase(Locale.US) }
+            .toMutableSet()
+        if (base.lowercase(Locale.US) !in taken) return base
+        var suffix = 2
+        while ("$base $suffix".lowercase(Locale.US) in taken) suffix++
+        return "$base $suffix"
     }
 
     private fun Cursor.toAgent(): Agent = Agent(
