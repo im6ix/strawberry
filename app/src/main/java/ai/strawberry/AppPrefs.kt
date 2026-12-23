@@ -11,6 +11,8 @@ object AppPrefs {
     const val DEFAULT_MODEL = "default_model"
     const val OPENCODE_SESSION = "opencode_session"
     const val NOTIFICATION_ASKED = "notification_asked"
+    const val APPROVAL_TTL_HOURS = "approval_ttl_hours"
+    const val DEFAULT_APPROVAL_TTL_HOURS = 24L
 
     fun displayName(prefs: SharedPreferences): String =
         prefs.getString(DISPLAY_NAME, "").orEmpty()
@@ -31,6 +33,24 @@ object AppPrefs {
 
     fun setNotificationPermissionAsked(prefs: SharedPreferences) {
         prefs.edit().putBoolean(NOTIFICATION_ASKED, true).apply()
+    }
+
+    fun approvalTtlHours(prefs: SharedPreferences): Long {
+        val stored = prefs.all[APPROVAL_TTL_HOURS]
+        val hours = when (stored) {
+            is Number -> stored.toLong()
+            is String -> stored.trim().toLongOrNull()
+            else -> null
+        }
+        return hours?.takeIf { it > 0L } ?: DEFAULT_APPROVAL_TTL_HOURS
+    }
+
+    fun approvalTtlMillis(prefs: SharedPreferences): Long =
+        approvalTtlHours(prefs) * 60L * 60L * 1000L
+
+    fun setApprovalTtlHours(prefs: SharedPreferences, hours: Long) {
+        val clean = hours.takeIf { it > 0L } ?: DEFAULT_APPROVAL_TTL_HOURS
+        prefs.edit().putLong(APPROVAL_TTL_HOURS, clean).apply()
     }
 
     /** Stable per-install session id; the zen gateway routes by it and 400s without it. */

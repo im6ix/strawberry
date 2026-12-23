@@ -1,5 +1,6 @@
 package ai.strawberry.tools
 
+import ai.strawberry.agent.Capability
 import ai.strawberry.agent.RunContext
 import ai.strawberry.agent.Tool
 import ai.strawberry.agent.ToolResult
@@ -28,6 +29,8 @@ class ScheduleCreateTool(
 ) : Tool {
 
     override val name = "schedule_create"
+
+    override val capability: Capability = Capability.SCHEDULE_MANAGE
 
     override fun schema(): JSONObject = functionSchema(
         name = name,
@@ -152,6 +155,8 @@ class ScheduleUpdateTool(
 ) : Tool {
 
     override val name = "schedule_update"
+
+    override val capability: Capability = Capability.SCHEDULE_MANAGE
 
     override fun schema(): JSONObject = functionSchema(
         name = name,
@@ -282,6 +287,8 @@ class SchedulePauseTool(
 
     override val name = "schedule_pause"
 
+    override val capability: Capability = Capability.SCHEDULE_MANAGE
+
     override fun schema(): JSONObject = functionSchema(
         name = name,
         description = "Pause one scheduled check by id: clears its next run and cancels pending work.",
@@ -331,6 +338,8 @@ class ScheduleCancelTool(
 ) : Tool {
 
     override val name = "schedule_cancel"
+
+    override val capability: Capability = Capability.SCHEDULE_MANAGE
 
     override fun schema(): JSONObject = functionSchema(
         name = name,

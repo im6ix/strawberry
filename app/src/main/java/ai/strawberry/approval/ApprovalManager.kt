@@ -1,0 +1,411 @@
+package ai.strawberry.approval
+
+import ai.strawberry.agent.ChainCheckpoint
+import ai.strawberry.agent.ChainCheckpointCodec
+import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.LoopResume
+import ai.strawberry.agent.TurnChainResult
+import ai.strawberry.agent.TurnChainRunner
+import ai.strawberry.notify.AppPresence
+import ai.strawberry.notify.ScheduleNotifier
+import ai.strawberry.schedule.RunStatus
+import ai.strawberry.schedule.ScheduleMode
+import ai.strawberry.schedule.ScheduleStore
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalAnswerOutcome
+import ai.strawberry.store.ApprovalKind
+import ai.strawberry.store.ApprovalStatus
+import ai.strawberry.store.ApprovalStore
+import ai.strawberry.store.ChatEvents
+import ai.strawberry.store.ChatStore
+import ai.strawberry.store.CheckpointStatus
+import java.time.Clock
+import kotlin.coroutines.cancellation.CancellationException
+import org.json.JSONObject
+
+/** Result of one answer action, used by the UI/worker to refresh or show quiet errors. */
+sealed class ApprovalResult {
+    data class Completed(val approval: Approval, val answer: String? = null) : ApprovalResult()
+    data class ParkedAgain(val approval: Approval, val newApprovalId: Long) : ApprovalResult()
+    data class Cancelled(val approval: Approval) : ApprovalResult()
+    data class Expired(val approval: Approval) : ApprovalResult()
+    data class Enqueued(val approval: Approval) : ApprovalResult()
+    data class Rejected(val reason: String) : ApprovalResult()
+    data class Dropped(val approval: Approval, val reason: String) : ApprovalResult()
+    data class Failed(val approval: Approval, val message: String) : ApprovalResult()
+}
+
+/** Outcome of resuming a scheduled background run's parked checkpoint. */
+sealed class BackgroundResumeResult {
+    data class Answer(val text: String) : BackgroundResumeResult()
+    data class Parked(val approvalId: Long) : BackgroundResumeResult()
+    data class Failed(val reason: String, val technical: String? = null) : BackgroundResumeResult()
+}
+
+/** Background scheduling boundary for approval continuations and expiry cleanup. */
+interface ApprovalWorkScheduler {
+    fun enqueueContinuation(approvalId: Long)
+    fun scheduleCleanup()
+}
+
+/**
+ * Coordinates approval lifecycle across the store, notifications, grants, expiry, and
+ * foreground/background continuation execution.
+ */
+class ApprovalManager(
+    private val approvals: ApprovalStore,
+    private val agents: AgentStore,
+    private val chatStore: ChatStore,
+    private val scheduleStore: ScheduleStore?,
+    private val notifier: ScheduleNotifier,
+    private val presence: AppPresence,
+    private val chatEvents: ChatEvents,
+    private val scheduler: ApprovalWorkScheduler,
+    private val clock: Clock = Clock.systemDefaultZone(),
+    private val backgroundResume: (suspend (
+        Approval,
+        ChainCheckpoint,
+        LoopResume,
+        (LoopEvent) -> Unit,
+    ) -> BackgroundResumeResult)? = null,
+    private val localResume: (suspend (Long, (LoopEvent) -> Unit) -> TurnChainResult)? = null,
+) {
+
+    fun onApprovalCreated(approval: Approval) {
+        val agentName = agents.get(approval.requestingAgentId)?.name ?: "An agent"
+        val title = when (approval.kind) {
+            ApprovalKind.ASK_USER -> "$agentName has a question"
+            ApprovalKind.POLICY_GATE -> "$agentName needs permission"
+        }
+        notifier.notifyApproval(
+            threadId = approval.threadId,
+            approvalId = approval.id,
+            title = title,
+            body = approval.question,
+        )
+        chatEvents.notifyChanged(approval.threadId)
+    }
+
+    /** Lazily expires overdue approvals and clears their checkpoints/notifications. */
+    fun expireOverdue(now: Long = clock.millis()): Int {
+        val expired = approvals.expireOverdue(now)
+        expired.forEach { approval ->
+            notifier.cancelApproval(approval.id)
+            cleanupBackgroundCheckpoint(approval.id, "approval expired", now)
+            chatEvents.notifyChanged(approval.threadId)
+        }
+        return expired.size
+    }
+
+    /**
+     * Transitions an approval out of pending and resumes its continuation when the app is
+     * foreground (or an explicit foreground runner is supplied); otherwise queues a worker.
+     */
+    suspend fun answerAndResume(
+        approvalId: Long,
+        option: String,
+        emit: (LoopEvent) -> Unit = {},
+        runner: TurnChainRunner? = null,
+        onStateChanged: () -> Unit = {},
+    ): ApprovalResult {
+        expireOverdue()
+        val now = clock.millis()
+        return when (val outcome = approvals.answer(approvalId, option, now)) {
+            is ApprovalAnswerOutcome.Rejected -> ApprovalResult.Rejected(outcome.reason)
+            is ApprovalAnswerOutcome.Expired -> {
+                notifier.cancelApproval(approvalId)
+                cleanupBackgroundCheckpoint(approvalId, "approval expired", now)
+                chatEvents.notifyChanged(outcome.approval.threadId)
+                ApprovalResult.Expired(outcome.approval)
+            }
+            is ApprovalAnswerOutcome.Cancelled -> {
+                notifier.cancelApproval(approvalId)
+                cleanupBackgroundCheckpoint(approvalId, "approval cancelled", now)
+                chatEvents.notifyChanged(outcome.approval.threadId)
+                onStateChanged()
+                ApprovalResult.Cancelled(outcome.approval)
+            }
+            is ApprovalAnswerOutcome.Answered -> {
+                val approval = outcome.approval
+                notifier.cancelApproval(approvalId)
+                recordAlwaysAllowGrant(approval, option, now)
+                chatEvents.notifyChanged(approval.threadId)
+                onStateChanged()
+                val stored = approvals.activeCheckpoint(approvalId)
+                if (stored == null) {
+                    return ApprovalResult.Completed(approval)
+                }
+                val checkpoint = ChainCheckpointCodec.decode(stored.payload)
+                if (checkpoint == null) {
+                    approvals.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                    return ApprovalResult.Dropped(approval, "checkpoint could not be read")
+                }
+                if (!isResumable(checkpoint)) {
+                    approvals.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                    cleanupBackgroundCheckpoint(approvalId, "thread or agent no longer exists", now)
+                    return ApprovalResult.Dropped(approval, "thread or agent no longer exists")
+                }
+                val decision = decisionFor(approval)
+                val resumeLocally = runner != null || presence.isForeground()
+                if (checkpoint.background != null) {
+                    if (resumeLocally) {
+                        resumeBackground(approval, checkpoint, decision, emit)
+                    } else {
+                        scheduler.enqueueContinuation(approvalId)
+                        ApprovalResult.Enqueued(approval)
+                    }
+                } else if (runner != null) {
+                    resumeForegroundWithRunner(approval, runner, emit)
+                } else if (resumeLocally && localResume != null) {
+                    resumeForegroundLocally(approval, emit)
+                } else {
+                    scheduler.enqueueContinuation(approvalId)
+                    ApprovalResult.Enqueued(approval)
+                }
+            }
+        }
+    }
+
+    /** Worker entry point: resumes an already-answered approval checkpoint in the background. */
+    suspend fun resumeAnswered(
+        approvalId: Long,
+        emit: (LoopEvent) -> Unit = {},
+        runner: TurnChainRunner? = null,
+    ): ApprovalResult {
+        expireOverdue()
+        val approval = approvals.get(approvalId)
+            ?: return ApprovalResult.Rejected("approval not found")
+        if (approval.status != ApprovalStatus.ANSWERED) {
+            if (approval.status == ApprovalStatus.EXPIRED) return ApprovalResult.Expired(approval)
+            if (approval.status == ApprovalStatus.CANCELLED) return ApprovalResult.Cancelled(approval)
+            return ApprovalResult.Rejected("approval is still pending")
+        }
+        val stored = approvals.activeCheckpoint(approvalId)
+            ?: return ApprovalResult.Completed(approval)
+        val checkpoint = ChainCheckpointCodec.decode(stored.payload)
+        if (checkpoint == null) {
+            approvals.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+            return ApprovalResult.Dropped(approval, "checkpoint could not be read")
+        }
+        if (!isResumable(checkpoint)) {
+            approvals.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+            cleanupBackgroundCheckpoint(approvalId, "thread or agent no longer exists", clock.millis())
+            return ApprovalResult.Dropped(approval, "thread or agent no longer exists")
+        }
+        val decision = decisionFor(approval)
+        return if (checkpoint.background != null) {
+            resumeBackground(approval, checkpoint, decision, emit)
+        } else if (runner != null) {
+            resumeForegroundWithRunner(approval, runner, emit)
+        } else if (localResume != null) {
+            resumeForegroundLocally(approval, emit)
+        } else {
+            ApprovalResult.Dropped(approval, "no runner is available")
+        }
+    }
+
+    private fun recordAlwaysAllowGrant(approval: Approval, option: String, now: Long) {
+        if (approval.kind != ApprovalKind.POLICY_GATE) return
+        val capability = approval.capability ?: return
+        val agentName = agents.get(approval.requestingAgentId)?.name ?: return
+        if (option == Approval.alwaysAllowOption(agentName)) {
+            agents.grant(approval.requestingAgentId, capability, now)
+        }
+    }
+
+    private fun decisionFor(approval: Approval): LoopResume = when (approval.kind) {
+        ApprovalKind.ASK_USER -> LoopResume.Answer(approval.answer.orEmpty())
+        ApprovalKind.POLICY_GATE -> LoopResume.ExecuteApproved
+    }
+
+    private fun isResumable(checkpoint: ChainCheckpoint): Boolean {
+        if (!chatStore.threadExists(checkpoint.threadId)) return false
+        val agentsInFrames = checkpoint.frames.mapNotNull { it.agentId }
+        if (agentsInFrames.isEmpty()) return false
+        return agentsInFrames.all { agents.get(it) != null }
+    }
+
+    private suspend fun resumeForegroundWithRunner(
+        approval: Approval,
+        runner: TurnChainRunner,
+        emit: (LoopEvent) -> Unit,
+    ): ApprovalResult {
+        return try {
+            val result = runner.resumeApproval(approval.id, emit)
+            if (result.parked && result.approvalId != null) {
+                val next = approvals.get(result.approvalId)
+                if (next != null) {
+                    ApprovalResult.ParkedAgain(approval, next.id)
+                } else {
+                    ApprovalResult.Completed(approval, result.answers.lastOrNull()?.content)
+                }
+            } else {
+                ApprovalResult.Completed(approval, result.answers.lastOrNull()?.content)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            chatEvents.notifyChanged(approval.threadId)
+            ApprovalResult.Failed(approval, e.message ?: "run failed")
+        }
+    }
+
+    private suspend fun resumeForegroundLocally(
+        approval: Approval,
+        emit: (LoopEvent) -> Unit,
+    ): ApprovalResult {
+        val resume = localResume
+            ?: return ApprovalResult.Dropped(approval, "no runner is available")
+        return try {
+            val result = resume(approval.id, emit)
+            if (result.parked && result.approvalId != null) {
+                ApprovalResult.ParkedAgain(approval, result.approvalId)
+            } else {
+                ApprovalResult.Completed(approval, result.answers.lastOrNull()?.content)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            chatEvents.notifyChanged(approval.threadId)
+            ApprovalResult.Failed(approval, e.message ?: "run failed")
+        }
+    }
+
+    private suspend fun resumeBackground(
+        approval: Approval,
+        checkpoint: ChainCheckpoint,
+        decision: LoopResume,
+        emit: (LoopEvent) -> Unit,
+    ): ApprovalResult {
+        val resume = backgroundResume
+            ?: return ApprovalResult.Dropped(approval, "background resume is not configured")
+        approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
+        return try {
+            when (val outcome = resume(approval, checkpoint, decision, emit)) {
+                is BackgroundResumeResult.Answer -> {
+                    deliverBackgroundAnswer(approval, checkpoint, outcome.text)
+                }
+                is BackgroundResumeResult.Parked -> {
+                    ApprovalResult.ParkedAgain(approval, outcome.approvalId)
+                }
+                is BackgroundResumeResult.Failed -> {
+                    deliverBackgroundFailure(approval, checkpoint, outcome.reason, outcome.technical)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            deliverBackgroundFailure(
+                approval = approval,
+                checkpoint = checkpoint,
+                reason = "something went wrong",
+                technical = e.message,
+            )
+        }
+    }
+
+    private fun deliverBackgroundAnswer(
+        approval: Approval,
+        checkpoint: ChainCheckpoint,
+        answer: String,
+    ): ApprovalResult {
+        val background = checkpoint.background
+        val schedule = background?.let { scheduleStore?.get(it.scheduleId) }
+        if (background == null || schedule == null || !chatStore.threadExists(schedule.chatId)) {
+            approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
+            return ApprovalResult.Dropped(approval, "schedule or thread no longer exists")
+        }
+        val now = clock.millis()
+        if (schedule.mode == ScheduleMode.MONITOR && answer.trim().equals("NO_REPLY", ignoreCase = true)) {
+            scheduleStore?.finishParkedRun(
+                runId = background.scheduleRunId,
+                status = RunStatus.SUCCEEDED,
+                now = now,
+            )
+            approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
+            return ApprovalResult.Completed(approval, null)
+        }
+        if (answer.isBlank()) {
+            return deliverBackgroundFailure(
+                approval = approval,
+                checkpoint = checkpoint,
+                reason = "no answer was returned",
+                technical = "empty answer",
+            )
+        }
+        val sender = chatStore.threadOwnerAgentId(schedule.chatId) ?: approval.requestingAgentId
+        val messageId = runCatching {
+            chatStore.saveAgentMessage(schedule.chatId, sender, "assistant", answer)
+        }.getOrNull()
+        if (messageId == null) {
+            scheduleStore?.finishParkedRun(
+                runId = background.scheduleRunId,
+                status = RunStatus.FAILED,
+                error = "chat message could not be saved",
+                now = now,
+            )
+            approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
+            return ApprovalResult.Failed(approval, "chat message could not be saved")
+        }
+        scheduleStore?.finishParkedRun(
+            runId = background.scheduleRunId,
+            status = RunStatus.SUCCEEDED,
+            messageId = messageId,
+            now = now,
+        )
+        approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
+        runCatching { chatEvents.notifyChanged(schedule.chatId) }
+        runCatching { notifier.notify(schedule.chatId, schedule.title, answer, messageId.toInt()) }
+        return ApprovalResult.Completed(approval, answer)
+    }
+
+    private fun deliverBackgroundFailure(
+        approval: Approval,
+        checkpoint: ChainCheckpoint,
+        reason: String,
+        technical: String?,
+    ): ApprovalResult {
+        val background = checkpoint.background
+        val schedule = background?.let { scheduleStore?.get(it.scheduleId) }
+        if (background == null || schedule == null || !chatStore.threadExists(schedule.chatId)) {
+            approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
+            return ApprovalResult.Dropped(approval, "schedule or thread no longer exists")
+        }
+        val now = clock.millis()
+        val message = "I couldn't run \"${schedule.title}\" because ${reason.trimEnd('.')}."
+        val sender = chatStore.threadOwnerAgentId(schedule.chatId) ?: approval.requestingAgentId
+        val messageId = runCatching {
+            chatStore.saveAgentMessage(schedule.chatId, sender, "assistant", message)
+        }.getOrNull()
+        scheduleStore?.finishParkedRun(
+            runId = background.scheduleRunId,
+            status = RunStatus.FAILED,
+            error = technical ?: reason,
+            messageId = messageId,
+            now = now,
+        )
+        approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
+        if (messageId != null) {
+            runCatching { chatEvents.notifyChanged(schedule.chatId) }
+            runCatching { notifier.notify(schedule.chatId, schedule.title, message, messageId.toInt()) }
+        }
+        return ApprovalResult.Failed(approval, message)
+    }
+
+    private fun cleanupBackgroundCheckpoint(approvalId: Long, error: String, now: Long) {
+        val stored = approvals.checkpointForApproval(approvalId) ?: return
+        val background = runCatching {
+            JSONObject(stored.payload).optJSONObject("background")
+        }.getOrNull() ?: return
+        val scheduleId = background.optLong("scheduleId", -1L)
+        val runId = background.optLong("scheduleRunId", -1L)
+        if (scheduleId <= 0L || runId <= 0L) return
+        scheduleStore?.finishParkedRun(
+            runId = runId,
+            status = RunStatus.CANCELLED,
+            error = error,
+            now = now,
+        )
+    }
+}

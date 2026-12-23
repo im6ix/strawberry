@@ -1,10 +1,15 @@
 package ai.strawberry.agent
 
+import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Agent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.AgentThread
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalKind
+import ai.strawberry.store.ApprovalStore
+import ai.strawberry.store.CheckpointStatus
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredThreadMessage
 import ai.strawberry.store.ThreadKind
@@ -16,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Tunable turn-chain limits. */
@@ -34,11 +40,14 @@ data class TurnChainResult(
     val threadId: Long,
     val answers: List<TurnAnswer>,
     val stoppedAtLimit: Boolean = false,
+    val parked: Boolean = false,
+    val approvalId: Long? = null,
 )
 
 /**
  * Executes one user message through one or more agent runs, including group routing and
  * delegation frames. Each agent gets its own prompt, model, tools and transcript view.
+ * Approvals park the entire frame stack as a persisted checkpoint and resume later.
  */
 class TurnChainRunner(
     private val store: ChatStore,
@@ -53,6 +62,9 @@ class TurnChainRunner(
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val compactor: ThreadCompactor = ThreadCompactor(store, agents, client, defaultModel),
     private val compactionScope: CoroutineScope? = null,
+    private val approvalStore: ApprovalStore? = null,
+    private val approvalTtlMillis: () -> Long = { DEFAULT_APPROVAL_TTL_MS },
+    private val onApprovalCreated: ((Approval) -> Unit)? = null,
 ) {
 
     private val contextAssembler = ContextAssembler()
@@ -90,13 +102,20 @@ class TurnChainRunner(
     ): TurnChainResult {
         val initialThread = store.thread(threadId)
             ?: return TurnChainResult(threadId, emptyList())
-        if (saveUserMessage) {
+        val savedPromptId = if (saveUserMessage) {
             store.saveMessage(threadId, "user", prompt, attachmentPath, attachmentMime)
+        } else {
+            null
         }
         compactLazily(threadId)
         val thread = store.thread(threadId) ?: initialThread
         val afterUser = store.messageRows(threadId)
-        val currentUserIndex = afterUser.indexOfLast { it.message.role == "user" }
+        val currentUserIndex = if (savedPromptId != null) {
+            afterUser.indexOfFirst { it.id == savedPromptId }
+        } else {
+            afterUser.indexOfLast { it.message.role == "user" }
+        }
+        val promptMessageId = savedPromptId ?: afterUser.getOrNull(currentUserIndex)?.id
         val baseHistory = if (currentUserIndex >= 0) {
             afterUser.filterIndexed { index, _ -> index != currentUserIndex }
         } else {
@@ -107,19 +126,18 @@ class TurnChainRunner(
         } ?: emptyList()
         val turnCounter = intArrayOf(0)
         val answers = mutableListOf<TurnAnswer>()
+        val chain = ChainState()
         var stoppedAtLimit = false
+        var targets: List<Agent> = emptyList()
+        var targetIndex = 0
 
         try {
-            val targets = resolveTargets(thread, prompt, baseHistory)
-            for (target in targets) {
+            targets = resolveTargets(thread, prompt, baseHistory)
+            for ((index, target) in targets.withIndex()) {
+                targetIndex = index
                 val allNow = store.messageRows(threadId)
                 // Keep earlier history, earlier agents' outputs, and the current prompt as the turn.
-                val history = if (currentUserIndex >= 0 && currentUserIndex < allNow.size) {
-                    allNow.filterIndexed { index, _ -> index != currentUserIndex }
-                } else {
-                    allNow
-                }
-                val chain = ChainState()
+                val history = historyForPrompt(allNow, promptMessageId, currentUserIndex)
                 val answer = runFrame(
                     thread = thread,
                     agent = target,
@@ -133,6 +151,27 @@ class TurnChainRunner(
                 )
                 answers += TurnAnswer(target.id, target.name, answer)
             }
+        } catch (e: LoopParkSignal) {
+            val approval = park(
+                thread = thread,
+                signal = e,
+                targets = targets,
+                targetIndex = targetIndex,
+                answers = answers.toList(),
+                prompt = prompt,
+                promptMessageId = promptMessageId,
+                attachmentPath = attachmentPath,
+                attachmentMime = attachmentMime,
+                rootImages = rootImages,
+                turnCounter = turnCounter[0],
+                chain = chain,
+            )
+            return TurnChainResult(
+                threadId = threadId,
+                answers = answers.toList(),
+                parked = true,
+                approvalId = approval.id,
+            )
         } catch (e: TurnChainStopException) {
             stoppedAtLimit = true
             if (store.threadExists(threadId)) {
@@ -143,54 +182,255 @@ class TurnChainRunner(
         return TurnChainResult(threadId, answers, stoppedAtLimit)
     }
 
-    private suspend fun resolveTargets(
-        thread: AgentThread,
-        prompt: String,
-        recentMessages: List<StoredThreadMessage>,
-    ): List<Agent> = when (thread.kind) {
-        ThreadKind.DIRECT -> listOfNotNull(thread.ownerAgentId?.let(agents::get))
-        ThreadKind.GROUP -> {
-            val members = store.members(thread.id).mapNotNull(agents::get)
-            val mentioned = mentionedAgents(prompt, members)
-            if (mentioned.isNotEmpty()) {
-                mentioned
-            } else {
-                val chosen = router.chooseStored(
-                    userMessage = prompt,
-                    recent = recentMessages.map { it.message },
-                    members = members,
-                    speakerNames = agents.list().associate { it.id to it.name },
-                )
-                val valid = chosen?.takeIf { candidate -> members.any { it.id == candidate.id } }
-                if (valid != null) {
-                    listOf(valid)
-                } else {
-                    store.saveMessage(thread.id, "system", NOTICE_NO_MENTION)
-                    emptyList()
-                }
+    /**
+     * Resumes a parked foreground chain after its approval was answered. Caller must have
+     * already transitioned the approval out of pending; any new approval parks a new checkpoint.
+     */
+    suspend fun resumeApproval(
+        approvalId: Long,
+        emit: (LoopEvent) -> Unit = {},
+    ): TurnChainResult {
+        val approvalStore = approvalStore
+            ?: return TurnChainResult(0L, emptyList())
+        val approval = approvalStore.get(approvalId)
+            ?: return TurnChainResult(0L, emptyList())
+        val threadId = approval.threadId
+        return lockFor(threadId).withLock {
+            val stored = approvalStore.activeCheckpoint(approvalId)
+                ?: return@withLock TurnChainResult(threadId, emptyList())
+            val checkpoint = ChainCheckpointCodec.decode(stored.payload)
+            if (checkpoint == null || checkpoint.background != null) {
+                approvalStore.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                return@withLock TurnChainResult(threadId, emptyList())
             }
+            val thread = store.thread(threadId)
+            if (thread == null || checkpoint.frames.isEmpty()) {
+                approvalStore.markCheckpoint(approvalId, CheckpointStatus.CANCELLED)
+                return@withLock TurnChainResult(threadId, emptyList())
+            }
+            val action = when (approval.kind) {
+                ApprovalKind.ASK_USER -> LoopResume.Answer(approval.answer.orEmpty())
+                ApprovalKind.POLICY_GATE -> LoopResume.ExecuteApproved
+            }
+            approvalStore.markCheckpoint(approvalId, CheckpointStatus.RESUMED)
+            resumeCheckpoint(thread, checkpoint, action, emit)
         }
     }
 
-    private fun mentionedAgents(prompt: String, members: List<Agent>): List<Agent> {
-        if (members.isEmpty()) return emptyList()
-        val found = mutableListOf<Pair<Int, Agent>>()
-        val claimed = BooleanArray(prompt.length)
-        members.sortedByDescending { it.name.length }.forEach { member ->
-            if (member.name.isBlank()) return@forEach
-            val regex = Regex(
-                "(?i)(?<![\\p{L}\\p{N}_])@" + Regex.escape(member.name) + "(?![\\p{L}\\p{N}_])",
-            )
-            regex.findAll(prompt).forEach { match ->
-                val range = match.range
-                if ((range.first..range.last).none { claimed[it] }) {
-                    for (i in range) claimed[i] = true
-                    found += range.first to member
+    private suspend fun resumeCheckpoint(
+        thread: AgentThread,
+        checkpoint: ChainCheckpoint,
+        initialAction: LoopResume,
+        emit: (LoopEvent) -> Unit,
+    ): TurnChainResult {
+        val answers = checkpoint.answers.toMutableList()
+        val chain = ChainState(checkpoint.visitedSignatures)
+        val turnCounter = intArrayOf(checkpoint.turnCounter)
+        val frames = checkpoint.frames.toMutableList()
+        var currentTargetIndex = checkpoint.targetIndex
+        var action = initialAction
+        while (frames.isNotEmpty()) {
+            val snap = frames.last()
+            val agent = snap.agentId?.let { agents.get(it) }
+            if (agent == null) {
+                if (frames.size > 1) {
+                    frames.removeAt(frames.lastIndex)
+                    action = LoopResume.Result(ToolResult.error("delegated agent is no longer available"))
+                    continue
                 }
+                return TurnChainResult(thread.id, answers.toList())
+            }
+            val threadNow = store.thread(thread.id)
+            if (threadNow == null) return TurnChainResult(thread.id, answers.toList())
+            val cache = PageCache().also { it.restore(snap.cachePages) }
+            val tools = toolsFor(agent, threadNow, cache)
+            val registry = ToolRegistry(tools)
+            val runInfo = runInfoFor(agent, snap.depth, threadNow, chain, turnCounter, emit)
+            val loop = AgentLoop(
+                client = client,
+                registry = registry,
+                maxToolCalls = maxToolCalls,
+                cache = cache,
+                systemPrompt = snap.system.content,
+                runInfo = { runInfo },
+                providedToolSchemas = JSONArray(snap.baseToolsJson),
+            )
+            val newMessages = newMessagesFor(thread.id, agent.id, checkpoint.watermarkMessageId)
+            try {
+                val answer = loop.resume(snap.model, snap, action, emit, newMessages)
+                if (store.threadExists(thread.id)) {
+                    store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+                }
+                frames.removeAt(frames.lastIndex)
+                if (frames.isEmpty()) {
+                    answers += TurnAnswer(agent.id, agent.name, answer)
+                    break
+                }
+                action = LoopResume.Result(delegateResult(agent, answer))
+            } catch (e: LoopParkSignal) {
+                val allFrames = frames.dropLast(1) + e.frames
+                val approval = park(
+                    thread = threadNow,
+                    signal = LoopParkSignal(e.request, allFrames),
+                    targets = checkpoint.targetIds.mapNotNull { agents.get(it) },
+                    targetIndex = currentTargetIndex,
+                    answers = answers.toList(),
+                    prompt = checkpoint.prompt,
+                    promptMessageId = checkpoint.promptMessageId,
+                    attachmentPath = checkpoint.attachmentPath,
+                    attachmentMime = checkpoint.attachmentMime,
+                    rootImages = checkpoint.rootImages,
+                    turnCounter = turnCounter[0],
+                    chain = chain,
+                )
+                return TurnChainResult(
+                    threadId = thread.id,
+                    answers = answers.toList(),
+                    parked = true,
+                    approvalId = approval.id,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TurnChainStopException) {
+                if (store.threadExists(thread.id)) {
+                    store.saveMessage(thread.id, "system", NOTICE_TURN_LIMIT)
+                }
+                maybeCompactAsync(thread.id)
+                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true)
+            } catch (e: Exception) {
+                if (frames.size > 1) {
+                    frames.removeAt(frames.lastIndex)
+                    action = LoopResume.Result(
+                        ToolResult.error("${agent.name} failed: ${e.message ?: "unknown error"}"),
+                    )
+                    continue
+                }
+                throw e
             }
         }
-        return found.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
+
+        // The resumed root frame finished; continue any remaining root targets for the message.
+        val threadNow = store.thread(thread.id) ?: return TurnChainResult(thread.id, answers.toList())
+        val targetIds = checkpoint.targetIds
+        for (index in (currentTargetIndex + 1) until targetIds.size) {
+            currentTargetIndex = index
+            val target = agents.get(targetIds[index]) ?: continue
+            val allNow = store.messageRows(thread.id)
+            val history = historyForPrompt(allNow, checkpoint.promptMessageId, -1)
+            try {
+                val answer = runFrame(
+                    thread = threadNow,
+                    agent = target,
+                    depth = 0,
+                    historyMessages = history,
+                    turnText = checkpoint.prompt,
+                    images = checkpoint.rootImages,
+                    chain = chain,
+                    turnCounter = turnCounter,
+                    emit = emit,
+                )
+                answers += TurnAnswer(target.id, target.name, answer)
+            } catch (e: LoopParkSignal) {
+                val approval = park(
+                    thread = threadNow,
+                    signal = e,
+                    targets = targetIds.mapNotNull { agents.get(it) },
+                    targetIndex = currentTargetIndex,
+                    answers = answers.toList(),
+                    prompt = checkpoint.prompt,
+                    promptMessageId = checkpoint.promptMessageId,
+                    attachmentPath = checkpoint.attachmentPath,
+                    attachmentMime = checkpoint.attachmentMime,
+                    rootImages = checkpoint.rootImages,
+                    turnCounter = turnCounter[0],
+                    chain = chain,
+                )
+                return TurnChainResult(
+                    threadId = thread.id,
+                    answers = answers.toList(),
+                    parked = true,
+                    approvalId = approval.id,
+                )
+            } catch (e: TurnChainStopException) {
+                if (store.threadExists(thread.id)) {
+                    store.saveMessage(thread.id, "system", NOTICE_TURN_LIMIT)
+                }
+                maybeCompactAsync(thread.id)
+                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true)
+            }
+        }
+        maybeCompactAsync(thread.id)
+        return TurnChainResult(thread.id, answers.toList())
     }
+
+    private fun historyForPrompt(
+        allNow: List<StoredThreadMessage>,
+        promptMessageId: Long?,
+        fallbackCurrentUserIndex: Int,
+    ): List<StoredThreadMessage> =
+        if (promptMessageId != null) {
+            allNow.filter { it.id != promptMessageId }
+        } else if (fallbackCurrentUserIndex in allNow.indices) {
+            allNow.filterIndexed { index, _ -> index != fallbackCurrentUserIndex }
+        } else {
+            allNow
+        }
+
+    private fun newMessagesFor(
+        threadId: Long,
+        agentId: Long,
+        watermark: Long?,
+    ): List<ChatMessage> {
+        if (watermark == null) return emptyList()
+        val names = agents.list().associate { it.id to it.name }
+        return store.messageRows(threadId)
+            .filter { it.id > watermark }
+            .mapNotNull { row -> TranscriptRenderer.toChatMessage(agentId, names, row.message) }
+    }
+
+    private fun toolsFor(
+        agent: Agent,
+        thread: AgentThread,
+        cache: PageCache,
+    ): List<Tool> {
+        val tools = toolFactory(agent, thread, cache).toMutableList()
+        if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
+        if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
+        if (tools.none { it.name == AskUserTool().name }) tools += AskUserTool()
+        return PolicyGate.wrap(tools)
+    }
+
+    private fun runInfoFor(
+        agent: Agent,
+        depth: Int,
+        thread: AgentThread,
+        chain: ChainState,
+        turnCounter: IntArray,
+        emit: (LoopEvent) -> Unit,
+    ): RunInfo = RunInfo(
+        chatId = thread.id,
+        modelId = agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel(),
+        scheduleRun = null,
+        clock = clock,
+        agentId = agent.id,
+        threadId = thread.id,
+        isGroupThread = thread.kind == ThreadKind.GROUP,
+        delegate = { targetName, task ->
+            handleDelegate(
+                caller = agent,
+                depth = depth,
+                thread = thread,
+                chain = chain,
+                targetName = targetName,
+                task = task,
+                turnCounter = turnCounter,
+                emit = emit,
+            )
+        },
+        agentName = agent.name,
+        delegationDepth = depth,
+        hasGrant = { capability -> agents.hasGrant(agent.id, capability.key) },
+    )
 
     private suspend fun runFrame(
         thread: AgentThread,
@@ -210,9 +450,7 @@ class TurnChainRunner(
 
         val model = agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel()
         val cache = PageCache()
-        val tools = toolFactory(agent, thread, cache).toMutableList()
-        if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
-        if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
+        val tools = toolsFor(agent, thread, cache)
         val registry = ToolRegistry(tools)
         val names = agents.list().associate { it.id to it.name }
         val systemPrompt = SystemPrompt.forAgent(
@@ -233,27 +471,8 @@ class TurnChainRunner(
             turnText = turnText,
             turnImages = images,
         )
-        val runInfo = RunInfo(
-            chatId = thread.id,
-            modelId = model,
-            scheduleRun = null,
-            clock = clock,
-            agentId = agent.id,
-            threadId = thread.id,
-            isGroupThread = thread.kind == ThreadKind.GROUP,
-            delegate = { targetName, task ->
-                handleDelegate(
-                    caller = agent,
-                    depth = depth,
-                    thread = thread,
-                    chain = chain,
-                    targetName = targetName,
-                    task = task,
-                    turnCounter = turnCounter,
-                    emit = emit,
-                )
-            },
-        )
+        val runInfo = runInfoFor(agent, depth, thread, chain, turnCounter, emit)
+            .copy(modelId = model)
         val loop = AgentLoop(
             client = client,
             registry = registry,
@@ -268,6 +487,63 @@ class TurnChainRunner(
             store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
         }
         return answer
+    }
+
+    private fun park(
+        thread: AgentThread,
+        signal: LoopParkSignal,
+        targets: List<Agent>,
+        targetIndex: Int,
+        answers: List<TurnAnswer>,
+        prompt: String,
+        promptMessageId: Long?,
+        attachmentPath: String?,
+        attachmentMime: String?,
+        rootImages: List<String>,
+        turnCounter: Int,
+        chain: ChainState,
+    ): Approval {
+        val approvalStore = approvalStore
+            ?: error("ApprovalStore is required to park an approval request")
+        val deepest = signal.frames.lastOrNull()
+            ?: error("parked chain has no frames")
+        val requestingAgentId = deepest.agentId
+            ?: error("parked frame has no requesting agent")
+        val pendingCall = deepest.pendingCalls.firstOrNull()
+        val request = signal.request
+        val now = clock.millis()
+        val expiresAt = now + approvalTtlMillis().coerceAtLeast(0L)
+        val base = ChainCheckpoint(
+            threadId = thread.id,
+            targetIds = targets.map { it.id },
+            targetIndex = targetIndex,
+            answers = answers,
+            turnCounter = turnCounter,
+            visitedSignatures = chain.visitedSignatures.toSet(),
+            prompt = prompt,
+            promptMessageId = promptMessageId,
+            attachmentPath = attachmentPath,
+            attachmentMime = attachmentMime,
+            rootImages = rootImages,
+            frames = signal.frames,
+        )
+        val approval = approvalStore.createPending(
+            threadId = thread.id,
+            requestingAgentId = requestingAgentId,
+            kind = request.kind,
+            capability = request.capability?.key,
+            toolName = pendingCall?.name,
+            toolCallId = pendingCall?.id,
+            question = request.question,
+            options = request.options,
+            expiresAt = expiresAt,
+            now = now,
+            checkpointPayload = { messageId ->
+                ChainCheckpointCodec.encode(base.copy(watermarkMessageId = messageId))
+            },
+        )
+        onApprovalCreated?.invoke(approval)
+        return approval
     }
 
     private suspend fun handleDelegate(
@@ -320,20 +596,73 @@ class TurnChainRunner(
                     if (event !is LoopEvent.AnswerDelta && event !is LoopEvent.Done) emit(event)
                 },
             )
-            ToolResult(
-                true,
-                JSONObject()
-                    .put("agent", target.name)
-                    .put("response", answer)
-                    .put("answer", answer),
-            )
+            delegateResult(target, answer)
         } catch (e: CancellationException) {
             throw e
         } catch (e: TurnChainStopException) {
             throw e
+        } catch (e: LoopParkSignal) {
+            throw e
         } catch (e: Exception) {
             ToolResult.error("${target.name} failed: ${e.message ?: "unknown error"}")
         }
+    }
+
+    private fun delegateResult(target: Agent, answer: String): ToolResult = ToolResult(
+        true,
+        JSONObject()
+            .put("agent", target.name)
+            .put("response", answer)
+            .put("answer", answer),
+    )
+
+    private suspend fun resolveTargets(
+        thread: AgentThread,
+        prompt: String,
+        recentMessages: List<StoredThreadMessage>,
+    ): List<Agent> = when (thread.kind) {
+        ThreadKind.DIRECT -> listOfNotNull(thread.ownerAgentId?.let(agents::get))
+        ThreadKind.GROUP -> {
+            val members = store.members(thread.id).mapNotNull(agents::get)
+            val mentioned = mentionedAgents(prompt, members)
+            if (mentioned.isNotEmpty()) {
+                mentioned
+            } else {
+                val chosen = router.chooseStored(
+                    userMessage = prompt,
+                    recent = recentMessages.map { it.message },
+                    members = members,
+                    speakerNames = agents.list().associate { it.id to it.name },
+                )
+                val valid = chosen?.takeIf { candidate -> members.any { it.id == candidate.id } }
+                if (valid != null) {
+                    listOf(valid)
+                } else {
+                    store.saveMessage(thread.id, "system", NOTICE_NO_MENTION)
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    private fun mentionedAgents(prompt: String, members: List<Agent>): List<Agent> {
+        if (members.isEmpty()) return emptyList()
+        val found = mutableListOf<Pair<Int, Agent>>()
+        val claimed = BooleanArray(prompt.length)
+        members.sortedByDescending { it.name.length }.forEach { member ->
+            if (member.name.isBlank()) return@forEach
+            val regex = Regex(
+                "(?i)(?<![\\p{L}\\p{N}_])@" + Regex.escape(member.name) + "(?![\\p{L}\\p{N}_])",
+            )
+            regex.findAll(prompt).forEach { match ->
+                val range = match.range
+                if ((range.first..range.last).none { claimed[it] }) {
+                    for (i in range) claimed[i] = true
+                    found += range.first to member
+                }
+            }
+        }
+        return found.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
     }
 
     private suspend fun compactLazily(threadId: Long) {
@@ -360,8 +689,8 @@ class TurnChainRunner(
         }
     }
 
-    private class ChainState {
-        val visitedSignatures: MutableSet<String> = mutableSetOf()
+    private class ChainState(initial: Set<String> = emptySet()) {
+        val visitedSignatures: MutableSet<String> = initial.toMutableSet()
     }
 
     companion object {
@@ -370,6 +699,7 @@ class TurnChainRunner(
         const val MAX_DELEGATION_DEPTH = 3
         const val MAX_AGENT_TURNS = 8
         const val DELEGATE_TOOL = "delegate"
+        const val DEFAULT_APPROVAL_TTL_MS = 24L * 60L * 60L * 1000L
         const val NOTICE_NO_MENTION =
             "I couldn't pick a group member for that message. Mention someone with @Name to choose who should answer."
         const val NOTICE_TURN_LIMIT =

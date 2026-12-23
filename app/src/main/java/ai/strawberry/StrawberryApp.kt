@@ -11,6 +11,8 @@ class StrawberryApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        runCatching { container.approvalManager.expireOverdue() }
+        container.scheduleApprovalCleanup()
     }
 
     override val workManagerConfiguration: Configuration

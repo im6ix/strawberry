@@ -8,6 +8,8 @@ data class StoredMessage(
     val attachmentMime: String? = null,
     /** The speaking agent for agent messages; null for user and system messages. */
     val senderAgentId: Long? = null,
+    /** Set for inline approval-card rows linked to an approvals table record. */
+    val approvalId: Long? = null,
 )
 
 /** A stored message together with its stable SQLite id, used by summaries and recall. */

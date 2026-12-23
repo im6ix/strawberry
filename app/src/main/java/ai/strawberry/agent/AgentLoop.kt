@@ -6,10 +6,51 @@ import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
+import ai.strawberry.store.ApprovalKind
 import kotlin.coroutines.cancellation.CancellationException
 import java.time.ZonedDateTime
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Serializable state of one in-flight model/tool loop, captured at an approval boundary. */
+data class LoopSnapshot(
+    val agentId: Long?,
+    val depth: Int,
+    val model: String,
+    val system: ChatMessage,
+    val history: List<ChatMessage>,
+    val turn: ChatMessage,
+    val inRun: List<ChatMessage>,
+    val baseToolsJson: String,
+    val promptToolsJson: String,
+    val executed: Int,
+    val lastText: String,
+    val pendingCalls: List<PendingToolCall>,
+    val cachePages: List<ai.strawberry.browse.ExtractedPage>,
+)
+
+/** Unwinds a chain to the runtime with the deepest approval and every suspended loop frame. */
+class LoopParkSignal(
+    val request: ApprovalRequest,
+    val frames: List<LoopSnapshot>,
+) : RuntimeException(approvalMessage(request))
+
+private fun approvalMessage(request: ApprovalRequest): String = when (request.kind) {
+    ApprovalKind.ASK_USER -> "waiting for user answer: ${request.question}"
+    ApprovalKind.POLICY_GATE -> "waiting for permission: ${request.question}"
+}
+
+/** How a parked loop call continues once the user has answered. */
+sealed class LoopResume {
+    /** The selected ask_user choice label, returned to the model as the tool result. */
+    data class Answer(val text: String) : LoopResume()
+
+    /** A tool result provided by the runtime (for example a completed delegated child). */
+    data class Result(val result: ToolResult) : LoopResume()
+
+    /** Execute the pending capability-gated call without gating it a second time. */
+    data object ExecuteApproved : LoopResume()
+}
 
 class AgentLoop(
     private val client: ChatModel,
@@ -29,6 +70,14 @@ class AgentLoop(
         var tools: JSONArray,
     )
 
+    private class LoopState(
+        val model: String,
+        val prompt: BudgetedPrompt,
+        var executed: Int,
+        var lastText: String,
+        var pendingCalls: List<PendingToolCall>,
+    )
+
     suspend fun run(
         model: String,
         turn: ChatMessage,
@@ -36,8 +85,6 @@ class AgentLoop(
         emit: (LoopEvent) -> Unit,
     ): String {
         val baseTools = providedToolSchemas ?: registry.schemas()
-        val usableTokens = ContextBudget.usableWindow(ModelCatalog.contextWindow(model))
-        val toolResultLimit = ContextBudget.toolResultTokenLimit(usableTokens)
         val ctx = RunContext(cache, { emit(it) }, runInfo(model))
         val prompt = BudgetedPrompt(
             system = ChatMessage("system", systemPrompt),
@@ -46,42 +93,154 @@ class AgentLoop(
             inRun = mutableListOf(),
             tools = baseTools,
         )
-        var executed = 0
-        var lastText = ""
+        val state = LoopState(
+            model = model,
+            prompt = prompt,
+            executed = 0,
+            lastText = "",
+            pendingCalls = emptyList(),
+        )
+        return continueLoop(state, baseTools, ctx, emit, resume = null, newMessages = emptyList())
+    }
+
+    /**
+     * Continues a parked loop from its snapshot with the user's decision for the pending call.
+     * Any further approval raises a fresh [LoopParkSignal] from the current frame downward.
+     */
+    suspend fun resume(
+        model: String,
+        snapshot: LoopSnapshot,
+        resume: LoopResume,
+        emit: (LoopEvent) -> Unit,
+        newMessages: List<ChatMessage> = emptyList(),
+    ): String {
+        val baseTools = JSONArray(snapshot.baseToolsJson)
+        val prompt = BudgetedPrompt(
+            system = snapshot.system,
+            history = snapshot.history.toMutableList(),
+            turn = snapshot.turn,
+            inRun = snapshot.inRun.toMutableList(),
+            tools = JSONArray(snapshot.promptToolsJson),
+        )
+        val state = LoopState(
+            model = model,
+            prompt = prompt,
+            executed = snapshot.executed,
+            lastText = snapshot.lastText,
+            pendingCalls = snapshot.pendingCalls,
+        )
+        val ctx = RunContext(cache, { emit(it) }, runInfo(model))
+        return continueLoop(state, baseTools, ctx, emit, resume = resume, newMessages = newMessages)
+    }
+
+    private suspend fun continueLoop(
+        state: LoopState,
+        baseTools: JSONArray,
+        ctx: RunContext,
+        emit: (LoopEvent) -> Unit,
+        resume: LoopResume?,
+        newMessages: List<ChatMessage>,
+    ): String {
+        val usableTokens = ContextBudget.usableWindow(ModelCatalog.contextWindow(state.model))
+        val toolResultLimit = ContextBudget.toolResultTokenLimit(usableTokens)
+        val pendingNewMessages = newMessages.toMutableList()
+        var pendingResume: LoopResume? = resume
 
         while (true) {
-            fitToBudget(prompt, baseTools, usableTokens)
-            val messages = buildList {
-                add(prompt.system)
-                addAll(prompt.history)
-                add(prompt.turn)
-                addAll(prompt.inRun)
-            }
-            val result = client.streamChat(ChatRequest(model, messages, prompt.tools)) { event ->
-                if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
-            }
-            lastText = result.content
-
-            // A truncated or empty stream is a valid (possibly empty) answer, never a crash.
-            if (result.toolCalls.isEmpty()) return done(result.content, ctx, emit)
-
-            prompt.inRun += ChatMessage("assistant", result.content, toolCalls = result.toolCalls)
-
-            for (call in result.toolCalls) {
-                if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
-                executed++
-                val toolResult = dispatch(call, ctx, emit)
-                val content = ContextBudget.clipText(toolResult.json.toString(), toolResultLimit)
-                prompt.inRun += ChatMessage("tool", content, toolCallId = call.id)
-
-                if (executed == maxToolCalls - 1) {
-                    emit(LoopEvent.WrapUpNotice)
-                    prompt.inRun += ChatMessage("user", SystemPrompt.wrapUpNotice)
+            if (state.pendingCalls.isEmpty()) {
+                if (pendingNewMessages.isNotEmpty()) {
+                    state.prompt.inRun += pendingNewMessages
+                    pendingNewMessages.clear()
                 }
-                if (executed >= maxToolCalls) return done(forcedAnswer(lastText), ctx, emit)
+                fitToBudget(state.prompt, baseTools, usableTokens)
+                val messages = buildList {
+                    add(state.prompt.system)
+                    addAll(state.prompt.history)
+                    add(state.prompt.turn)
+                    addAll(state.prompt.inRun)
+                }
+                val result = client.streamChat(
+                    ChatRequest(state.model, messages, state.prompt.tools),
+                ) { event ->
+                    if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
+                }
+                state.lastText = result.content
+
+                // A truncated or empty stream is a valid (possibly empty) answer, never a crash.
+                if (result.toolCalls.isEmpty()) return done(result.content, ctx, emit)
+
+                state.prompt.inRun += ChatMessage(
+                    "assistant",
+                    result.content,
+                    toolCalls = result.toolCalls,
+                )
+                state.pendingCalls = result.toolCalls
+            }
+
+            val call = state.pendingCalls.first()
+            val action = pendingResume
+            pendingResume = null
+            val toolResult: ToolResult = if (action != null) {
+                try {
+                    when (action) {
+                        is LoopResume.Answer -> ToolResult(true, JSONObject().put("answer", action.text))
+                        is LoopResume.Result -> action.result
+                        LoopResume.ExecuteApproved -> dispatch(call, ctx, emit, preApproved = true)
+                    }
+                } catch (e: ApprovalRequiredException) {
+                    throw LoopParkSignal(e.request, listOf(snapshot(state, baseTools, ctx)))
+                } catch (e: LoopParkSignal) {
+                    val frame = snapshot(state, baseTools, ctx)
+                    throw LoopParkSignal(e.request, listOf(frame) + e.frames)
+                }
+            } else {
+                if (state.executed >= maxToolCalls) {
+                    return done(forcedAnswer(state.lastText), ctx, emit)
+                }
+                state.executed++
+                try {
+                    dispatch(call, ctx, emit, preApproved = false)
+                } catch (e: ApprovalRequiredException) {
+                    throw LoopParkSignal(e.request, listOf(snapshot(state, baseTools, ctx)))
+                } catch (e: LoopParkSignal) {
+                    val frame = snapshot(state, baseTools, ctx)
+                    throw LoopParkSignal(e.request, listOf(frame) + e.frames)
+                }
+            }
+
+            val content = ContextBudget.clipText(toolResult.json.toString(), toolResultLimit)
+            state.prompt.inRun += ChatMessage("tool", content, toolCallId = call.id)
+            state.pendingCalls = state.pendingCalls.drop(1)
+
+            if (state.executed == maxToolCalls - 1) {
+                emit(LoopEvent.WrapUpNotice)
+                state.prompt.inRun += ChatMessage("user", SystemPrompt.wrapUpNotice)
+            }
+            if (state.executed >= maxToolCalls) {
+                return done(forcedAnswer(state.lastText), ctx, emit)
             }
         }
     }
+
+    private fun snapshot(
+        state: LoopState,
+        baseTools: JSONArray,
+        ctx: RunContext,
+    ): LoopSnapshot = LoopSnapshot(
+        agentId = ctx.info.agentId,
+        depth = ctx.info.delegationDepth,
+        model = state.model,
+        system = state.prompt.system,
+        history = state.prompt.history.toList(),
+        turn = state.prompt.turn,
+        inRun = state.prompt.inRun.toList(),
+        baseToolsJson = baseTools.toString(),
+        promptToolsJson = state.prompt.tools.toString(),
+        executed = state.executed,
+        lastText = state.lastText,
+        pendingCalls = state.pendingCalls.toList(),
+        cachePages = ctx.cache.snapshot(),
+    )
 
     /**
      * Enforces the usable window on every model request. Transient in-run tool payloads are
@@ -224,6 +383,7 @@ class AgentLoop(
         call: PendingToolCall,
         ctx: RunContext,
         emit: (LoopEvent) -> Unit,
+        preApproved: Boolean,
     ): ToolResult {
         val args = runCatching { JSONObject(call.args) }.getOrNull()
         if (args == null) {
@@ -238,11 +398,25 @@ class AgentLoop(
         val result = if (tool == null) {
             ToolResult.error("unknown tool: ${call.name}")
         } else {
+            val capability = tool.capability ?: PolicyGate.capabilityForToolName(tool.name)
+            val hasAgentContext = ctx.info.agentId != null || ctx.info.agentName.isNotBlank()
+            if (!preApproved && capability != null && hasAgentContext) {
+                val granted = ctx.info.agentId != null && ctx.info.hasGrant(capability)
+                if (!granted) {
+                    throw ApprovalRequiredException(
+                        PolicyGate.requestFor(ctx.info.agentName, capability),
+                    )
+                }
+            }
             try {
                 tool.execute(args, ctx)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: TurnChainStopException) {
+                throw e
+            } catch (e: ApprovalRequiredException) {
+                throw e
+            } catch (e: LoopParkSignal) {
                 throw e
             } catch (e: Exception) {
                 ToolResult.error("${call.name} failed: ${e.message}")

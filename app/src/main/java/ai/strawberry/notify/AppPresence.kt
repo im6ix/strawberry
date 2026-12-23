@@ -9,6 +9,8 @@ class AppPresence {
         foreground = value
     }
 
+    fun isForeground(): Boolean = foreground
+
     fun setActiveChat(chatId: Long?) {
         activeChat = chatId
     }

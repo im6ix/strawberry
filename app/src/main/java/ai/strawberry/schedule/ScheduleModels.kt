@@ -2,7 +2,7 @@ package ai.strawberry.schedule
 
 enum class ScheduleKind { ONCE, RECURRING }
 enum class ScheduleMode { REPORT, MONITOR }
-enum class RunStatus { RUNNING, SUCCEEDED, FAILED, SKIPPED, CANCELLED }
+enum class RunStatus { RUNNING, SUCCEEDED, FAILED, SKIPPED, CANCELLED, PARKED }
 enum class ObservationStatus { VERIFIED, UNAVAILABLE }
 
 data class Observation(

@@ -199,6 +199,14 @@ class ScheduleStore(context: Context) {
         now = now,
     )
 
+    fun finishParkedRun(
+        runId: Long,
+        status: RunStatus,
+        error: String? = null,
+        messageId: Long? = null,
+        now: Long,
+    ): Boolean = runStore.finishParkedRun(runId, status, error, messageId, now)
+
     fun recoverInterruptedRuns(now: Long): Int = runStore.recoverInterruptedRuns(now)
 
     fun getRun(id: Long): ScheduleRun? = database.getRun(id)

@@ -42,6 +42,7 @@ object TranscriptRenderer {
                 }
             }
             "system" -> ChatMessage("user", "System notice: ${message.content}")
+            "approval" -> ChatMessage("user", "Approval card: ${message.content}")
             else -> null
         }
     }
@@ -60,6 +61,7 @@ object TranscriptRenderer {
                 "$name: $content"
             }
             "system" -> "System: ${message.content}"
+            "approval" -> "Approval: ${message.content}"
             else -> null
         }
     }

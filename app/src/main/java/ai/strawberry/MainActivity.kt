@@ -164,6 +164,11 @@ class MainActivity : ComponentActivity() {
                     clock = container.clock,
                     zone = container.zone,
                     compactionScope = lifecycleScope,
+                    approvalStore = container.approvalStore,
+                    approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
+                    onApprovalCreated = { approval ->
+                        container.approvalManager.onApprovalCreated(approval)
+                    },
                 )
             },
             deriveAgent = { request ->
@@ -175,6 +180,8 @@ class MainActivity : ComponentActivity() {
                 }
                 AgentDeriver(client, defaultModel).derive(request)
             },
+            approvalStore = container.approvalStore,
+            approvalManager = container.approvalManager,
         )
         // Live model list: every model the key can use, with its metadata from /models.
         // Re-run when a key is saved so the first-run key entry populates the picker immediately.
@@ -332,7 +339,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (::container.isInitialized) container.presence.setForeground(true)
+        if (::container.isInitialized) {
+            container.presence.setForeground(true)
+            container.approvalManager.expireOverdue()
+            chatViewModel.state.value.chatId?.let { chatViewModel.refreshFromStore(it) }
+        }
     }
 
     override fun onStop() {
@@ -351,6 +362,7 @@ class MainActivity : ComponentActivity() {
         val chatId = intent.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L)
         if (chatId <= 0L) return false
         intent.removeExtra(ScheduleNotifier.EXTRA_CHAT_ID)
+        intent.removeExtra(ScheduleNotifier.EXTRA_APPROVAL_ID)
         if (!container.chatStore.chatExists(chatId)) return false
         chatViewModel.open(chatId)
         screen = Screen.Chat

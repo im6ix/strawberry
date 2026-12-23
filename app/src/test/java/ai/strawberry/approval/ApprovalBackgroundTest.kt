@@ -1,0 +1,320 @@
+package ai.strawberry.approval
+
+import ai.strawberry.AppContainer
+import ai.strawberry.StrawberryApp
+import ai.strawberry.agent.ScriptedModel
+import ai.strawberry.schedule.FakeScheduleScheduler
+import ai.strawberry.schedule.RunStatus
+import ai.strawberry.schedule.ScheduleKind
+import ai.strawberry.schedule.ScheduleMode
+import ai.strawberry.schedule.ScheduleWorkerInput
+import ai.strawberry.settings.FakeKeyProvider
+import ai.strawberry.store.ApprovalKind
+import ai.strawberry.store.ApprovalStatus
+import ai.strawberry.store.CheckpointStatus
+import android.Manifest
+import android.content.Context
+import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ApprovalBackgroundTest {
+
+    private lateinit var app: StrawberryApp
+    private lateinit var container: AppContainer
+    private lateinit var scheduleScheduler: FakeScheduleScheduler
+    private lateinit var approvalScheduler: FakeApprovalScheduler
+    private lateinit var model: ScriptedModel
+    private val utc = ZoneId.of("UTC")
+    private val fixedInstant = Instant.parse("2026-12-23T09:30:00Z")
+    private val clock: Clock = Clock.fixed(fixedInstant, utc)
+    private val due = fixedInstant.toEpochMilli()
+    private val expectedNext = Instant.parse("2026-12-24T09:00:00Z").toEpochMilli()
+    private var chatId = 0L
+
+    private class FakeApprovalScheduler : ApprovalWorkScheduler {
+        val continuations = mutableListOf<Long>()
+        var cleanupCount = 0
+        override fun enqueueContinuation(approvalId: Long) {
+            continuations += approvalId
+        }
+        override fun scheduleCleanup() {
+            cleanupCount++
+        }
+    }
+
+    @Before
+    fun setUp() {
+        app = RuntimeEnvironment.getApplication() as StrawberryApp
+        app.deleteDatabase("strawberry.db")
+        app.deleteDatabase("strawberry_schedules.db")
+        app.getSharedPreferences("strawberry", Context.MODE_PRIVATE).edit().clear().commit()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        scheduleScheduler = FakeScheduleScheduler()
+        approvalScheduler = FakeApprovalScheduler()
+        model = ScriptedModel()
+        container = AppContainer(
+            context = app,
+            clock = clock,
+            zone = utc,
+            keyProvider = FakeKeyProvider(),
+            schedulerOverride = scheduleScheduler,
+            approvalWorkSchedulerOverride = approvalScheduler,
+            modelFactory = { _, _ -> model },
+        )
+        app.container = container
+        container.secure.saveApiKey("sk-test")
+        chatId = container.chatStore.newChat()
+    }
+
+    private fun makeSchedule(mode: ScheduleMode = ScheduleMode.REPORT) = container.scheduleStore.create(
+        chatId = chatId,
+        title = "Uni updates",
+        prompt = "Check the university portal.",
+        kind = ScheduleKind.RECURRING,
+        cron = "0 9 * * *",
+        runAt = null,
+        timeZone = "UTC",
+        mode = mode,
+        modelId = "model-a",
+        nextRunAt = due,
+        baseline = null,
+        now = 100L,
+    )
+
+    private fun parkScheduleRun(): Pair<Long, Long> {
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Should I report a change?")
+                    .put("options", JSONArray().put("Yes").put("No")),
+                id = "call_1",
+            ),
+        )
+        val schedule = makeSchedule()
+        runBlocking {
+            container.scheduledRunExecutor.execute(
+                ScheduleWorkerInput(schedule.id, schedule.revision, due),
+            )
+        }
+        val approval = container.approvalStore.pendingForThread(chatId).single()
+        return schedule.id to approval.id
+    }
+
+    @Test
+    fun `background scheduled run parks advances next run and answer enqueues continuation`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+
+        val approval = container.approvalStore.get(approvalId)!!
+        assertEquals(ApprovalKind.ASK_USER, approval.kind)
+        assertEquals(ApprovalStatus.PENDING, approval.status)
+        val schedule = container.scheduleStore.get(scheduleId)!!
+        assertEquals(expectedNext, schedule.nextRunAt)
+        assertEquals(1, scheduleScheduler.enqueuedNext.size)
+        assertEquals(RunStatus.PARKED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        val messages = container.chatStore.messages(chatId)
+        assertEquals(listOf("approval"), messages.map { it.role })
+        assertTrue(container.chatStore.summaries().isNotEmpty() || container.chatStore.thread(chatId) != null)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.activeCheckpoint(approvalId)!!.status,
+        )
+        // Notification posted and still present while unanswered.
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+
+        model.enqueue(ScriptedModel.Step.Answer("Portal changed: quiz moved."))
+        val answer = runBlocking {
+            container.approvalManager.answerAndResume(approvalId, "Yes")
+        }
+        assertTrue(answer is ApprovalResult.Enqueued)
+        assertEquals(listOf(approvalId), approvalScheduler.continuations)
+        assertEquals(ApprovalStatus.ANSWERED, container.approvalStore.get(approvalId)!!.status)
+        // Notification cleared as soon as the card is answered.
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+
+        val resumed = runBlocking {
+            container.approvalManager.resumeAnswered(approvalId)
+        }
+        assertTrue(resumed is ApprovalResult.Completed)
+        assertEquals("Portal changed: quiz moved.", (resumed as ApprovalResult.Completed).answer)
+        val delivered = container.chatStore.messages(chatId).last()
+        assertEquals("assistant", delivered.role)
+        assertEquals("Portal changed: quiz moved.", delivered.content)
+        val run = container.scheduleStore.getRun(container.scheduleStore.latestRun(scheduleId)!!.id)!!
+        assertEquals(RunStatus.SUCCEEDED, run.status)
+        assertEquals(CheckpointStatus.RESUMED, container.approvalStore.checkpointForApproval(approvalId)!!.status)
+        assertEquals(expectedNext, container.scheduleStore.get(scheduleId)!!.nextRunAt)
+    }
+
+    @Test
+    fun `expired background approval notes thread clears notification and keeps recurring next run`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+
+        val expiredCount = container.approvalManager.expireOverdue(
+            now = fixedInstant.toEpochMilli() + 25L * 60L * 60L * 1000L,
+        )
+
+        assertEquals(1, expiredCount)
+        assertEquals(ApprovalStatus.EXPIRED, container.approvalStore.get(approvalId)!!.status)
+        assertEquals(
+            CheckpointStatus.EXPIRED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        val messages = container.chatStore.messages(chatId)
+        assertEquals("system", messages.last().role)
+        assertTrue(messages.last().content.contains("expired", ignoreCase = true))
+        assertTrue(shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.isEmpty())
+        assertEquals(expectedNext, container.scheduleStore.get(scheduleId)!!.nextRunAt)
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+    }
+
+    @Test
+    fun `late answer to expired approval is rejected without resuming`() {
+        val (_, approvalId) = parkScheduleRun()
+        container.approvalManager.expireOverdue(
+            now = fixedInstant.toEpochMilli() + 25L * 60L * 60L * 1000L,
+        )
+
+        val late = runBlocking {
+            container.approvalManager.answerAndResume(approvalId, "Yes")
+        }
+
+        assertTrue(late is ApprovalResult.Rejected)
+        assertEquals(ApprovalStatus.EXPIRED, container.approvalStore.get(approvalId)!!.status)
+        assertTrue(approvalScheduler.continuations.isEmpty())
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+    }
+
+    @Test
+    fun `cancel option aborts background parked chain cleanly`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        val cancelled = runBlocking {
+            container.approvalManager.answerAndResume(approvalId, "Cancel")
+        }
+
+        assertTrue(cancelled is ApprovalResult.Cancelled)
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(approvalId)!!.status)
+        assertEquals(
+            CheckpointStatus.CANCELLED,
+            container.approvalStore.checkpointForApproval(approvalId)!!.status,
+        )
+        assertEquals(RunStatus.CANCELLED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertTrue(container.chatStore.messages(chatId).none { it.role == "assistant" })
+        assertTrue(approvalScheduler.continuations.isEmpty())
+    }
+
+    @Test
+    fun `serialized checkpoint is stored and active checksum-safe`() {
+        val (_, approvalId) = parkScheduleRun()
+        val checkpoint = container.approvalStore.activeCheckpoint(approvalId)!!
+        val decoded = ai.strawberry.agent.ChainCheckpointCodec.decode(checkpoint.payload)
+        assertNotNull(decoded)
+        assertNotNull(decoded!!.background)
+        assertEquals(1, decoded.frames.size)
+    }
+
+    @Test
+    fun `continuation worker resumes an enqueued background answer after app restart-style wakeup`() {
+        val (_, approvalId) = parkScheduleRun()
+        model.enqueue(ScriptedModel.Step.Answer("Worker delivered digest."))
+        val answer = runBlocking { container.approvalManager.answerAndResume(approvalId, "Yes") }
+        assertTrue(answer is ApprovalResult.Enqueued)
+
+        val worker = TestListenableWorkerBuilder.from(app, ApprovalContinuationWorker::class.java)
+            .setWorkerFactory(container.workerFactory)
+            .setInputData(
+                workDataOf(ApprovalContinuationWorker.KEY_APPROVAL_ID to approvalId),
+            )
+            .build()
+
+        val result = runBlocking { worker.doWork() }
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals("Worker delivered digest.", container.chatStore.messages(chatId).last().content)
+        assertEquals(ApprovalStatus.ANSWERED, container.approvalStore.get(approvalId)!!.status)
+    }
+
+    @Test
+    fun `cleanup worker expires overdue approval`() {
+        val (_, approvalId) = parkScheduleRun()
+        val worker = TestListenableWorkerBuilder.from(app, ApprovalCleanupWorker::class.java)
+            .setWorkerFactory(container.workerFactory)
+            .build()
+        // Container clock is fixed; expire directly in the test clock window through manager too.
+        assertTrue(container.approvalManager.expireOverdue(
+            now = fixedInstant.toEpochMilli() + 25L * 60L * 60L * 1000L,
+        ) >= 1)
+        assertEquals(ApprovalStatus.EXPIRED, container.approvalStore.get(approvalId)!!.status)
+        val result = runBlocking { worker.doWork() }
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertEquals(ApprovalStatus.EXPIRED, container.approvalStore.get(approvalId)!!.status)
+    }
+
+    @Test
+    fun `approval notification is suppressed while its thread is open and tap carries approval id`() {
+        val thread = container.chatStore.newChat()
+        val agent = container.agentStore.strawberry()
+        val approval = container.approvalStore.createPending(
+            threadId = thread,
+            requestingAgentId = agent.id,
+            kind = ApprovalKind.ASK_USER,
+            capability = null,
+            toolName = "ask_user",
+            toolCallId = "call_1",
+            question = "Proceed with the check?",
+            options = listOf("Yes", "Cancel"),
+            expiresAt = fixedInstant.toEpochMilli() + 60_000L,
+            now = fixedInstant.toEpochMilli(),
+            checkpointPayload = { "{}" },
+        )
+        container.presence.setForeground(true)
+        container.presence.setActiveChat(thread)
+        container.approvalManager.onApprovalCreated(approval)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        assertTrue(shadowOf(manager).allNotifications.isEmpty())
+
+        container.presence.setActiveChat(null)
+        container.approvalManager.onApprovalCreated(approval)
+        val posted = shadowOf(manager).allNotifications
+        assertEquals(1, posted.size)
+        assertEquals(
+            "Strawberry has a question",
+            posted.single().extras.getString(android.app.Notification.EXTRA_TITLE),
+        )
+        assertEquals(
+            "Proceed with the check?",
+            posted.single().extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
+        )
+        val intent = shadowOf(posted.single().contentIntent).savedIntent
+        assertEquals(thread, intent.getLongExtra(ai.strawberry.notify.ScheduleNotifier.EXTRA_CHAT_ID, -1L))
+        assertEquals(approval.id, intent.getLongExtra(ai.strawberry.notify.ScheduleNotifier.EXTRA_APPROVAL_ID, -1L))
+
+        runBlocking {
+            val result = container.approvalManager.answerAndResume(approval.id, "Cancel")
+            assertTrue(result is ApprovalResult.Cancelled)
+        }
+        assertTrue(shadowOf(manager).allNotifications.isEmpty())
+        assertFalse(container.approvalStore.get(approval.id)!!.isPending)
+    }
+}

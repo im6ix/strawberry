@@ -26,6 +26,7 @@ class ScheduledRunExecutor(
         data class Answer(val text: String) : AgentOutcome
         data object NoReply : AgentOutcome
         data class Failure(val reason: String, val technical: String?) : AgentOutcome
+        data class Parked(val approvalId: Long) : AgentOutcome
     }
 
     suspend fun execute(input: ScheduleWorkerInput) {
@@ -57,6 +58,7 @@ class ScheduledRunExecutor(
             )
             AgentOutcome.NoReply -> completeNoReply(schedule, run, input)
             is AgentOutcome.Failure -> deliverFailure(schedule, run, input, outcome.reason, outcome.technical)
+            is AgentOutcome.Parked -> parkRun(schedule, run, input)
         }
     }
 
@@ -78,6 +80,8 @@ class ScheduledRunExecutor(
                 }
             }
             throw e
+        } catch (e: BackgroundRunParkedException) {
+            return AgentOutcome.Parked(e.approvalId)
         } catch (e: Exception) {
             return AgentOutcome.Failure(
                 failureReason(e),
@@ -137,6 +141,29 @@ class ScheduledRunExecutor(
         if (messageId != null) {
             runCatching { chatEvents.notifyChanged(schedule.chatId) }
             runCatching { notifier.notify(schedule.chatId, schedule.title, text, messageId.toInt()) }
+        }
+        enqueueNextSafely(completion)
+    }
+
+    private fun parkRun(
+        schedule: Schedule,
+        run: ScheduleRun,
+        input: ScheduleWorkerInput,
+    ) {
+        val completion = runCatching {
+            scheduleStore.finishRunAndAdvance(
+                runId = run.id,
+                scheduleId = schedule.id,
+                revision = input.revision,
+                status = RunStatus.PARKED,
+                now = clock.millis(),
+            )
+        }.getOrNull()
+        if (completion == null) {
+            runCatching {
+                scheduleStore.finishRunIfRunning(run.id, RunStatus.CANCELLED, now = clock.millis())
+            }
+            return
         }
         enqueueNextSafely(completion)
     }

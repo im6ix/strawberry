@@ -5,10 +5,14 @@ import ai.strawberry.agent.DerivedAgent
 import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.TranscriptRenderer
 import ai.strawberry.agent.TurnChainRunner
+import ai.strawberry.approval.ApprovalManager
+import ai.strawberry.approval.ApprovalResult
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.AgentStore
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.ThreadKind
@@ -42,6 +46,8 @@ class ChatViewModel(
     private val agents: AgentStore? = null,
     private val newTurnChain: ((AssistGateway) -> TurnChainRunner)? = null,
     private val deriveAgent: (suspend (String) -> DerivedAgent)? = null,
+    private val approvalStore: ApprovalStore? = null,
+    private val approvalManager: ApprovalManager? = null,
 ) {
 
     private val _state = MutableStateFlow(ChatUiState(modelId = defaultModel()))
@@ -72,6 +78,34 @@ class ChatViewModel(
         }
     }
 
+    private fun approvalsFor(threadId: Long?): List<Approval> {
+        if (threadId == null) return emptyList()
+        approvalManager?.expireOverdue()
+        return approvalStore?.forThread(threadId).orEmpty()
+    }
+
+    private fun reloadStateFromStore(threadId: Long) {
+        val meta = metadata.forThread(store.thread(threadId))
+        val transcript = store.messages(threadId)
+        val approvals = approvalsFor(threadId)
+        _state.update { current ->
+            current.copy(
+                transcript = transcript,
+                approvals = approvals,
+                speakerNames = meta.speakerNames,
+                agentId = meta.agentId,
+                agentName = meta.agentName,
+                agentEmoji = meta.agentEmoji,
+                agentColor = meta.agentColor,
+                threadTitle = meta.threadTitle,
+                isGroup = meta.isGroup,
+                groupMemberNames = meta.groupMemberNames,
+                modelId = meta.modelId,
+                memberModelIds = meta.memberModelIds,
+            )
+        }
+    }
+
     fun open(chatId: Long) {
         if (!store.chatExists(chatId)) {
             if (this.chatId == chatId) {
@@ -81,6 +115,7 @@ class ChatViewModel(
                     it.copy(
                         chatId = null,
                         transcript = emptyList(),
+                        approvals = emptyList(),
                         answer = "",
                         feed = emptyList(),
                         interactUrl = null,
@@ -98,13 +133,16 @@ class ChatViewModel(
             }
             return
         }
+        approvalManager?.expireOverdue()
         val meta = metadata.forThread(store.thread(chatId))
+        val approvals = approvalStore?.forThread(chatId).orEmpty()
         pendingModelOverride = null
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
             _state.update {
                 it.copy(
                     transcript = store.messages(chatId),
+                    approvals = approvals,
                     modelId = meta.modelId,
                     memberModelIds = meta.memberModelIds,
                     speakerNames = meta.speakerNames,
@@ -117,6 +155,7 @@ class ChatViewModel(
             it.copy(
                 chatId = chatId,
                 transcript = store.messages(chatId),
+                approvals = approvals,
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -138,22 +177,7 @@ class ChatViewModel(
     /** Refreshes the visible transcript from SQLite when a background run updated this chat. */
     fun refreshFromStore(chatId: Long) {
         if (this.chatId != chatId) return
-        val meta = metadata.forThread(store.thread(chatId))
-        _state.update {
-            it.copy(
-                transcript = store.messages(chatId),
-                agentId = meta.agentId,
-                agentName = meta.agentName,
-                agentEmoji = meta.agentEmoji,
-                agentColor = meta.agentColor,
-                threadTitle = meta.threadTitle,
-                isGroup = meta.isGroup,
-                groupMemberNames = meta.groupMemberNames,
-                modelId = meta.modelId,
-                memberModelIds = meta.memberModelIds,
-                speakerNames = meta.speakerNames,
-            )
-        }
+        reloadStateFromStore(chatId)
     }
 
     /** Starts a fresh chat from the stored default model without touching a run already in flight. */
@@ -164,6 +188,7 @@ class ChatViewModel(
             it.copy(
                 chatId = null,
                 transcript = emptyList(),
+                approvals = emptyList(),
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -189,6 +214,7 @@ class ChatViewModel(
             it.copy(
                 chatId = null,
                 transcript = emptyList(),
+                approvals = emptyList(),
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
@@ -468,6 +494,7 @@ class ChatViewModel(
                         it.copy(
                             chatId = chat,
                             transcript = store.messages(chat),
+                            approvals = approvalsFor(chat),
                             speakerNames = metadata.forThread(store.thread(chat)).speakerNames,
                         )
                     }
@@ -497,6 +524,7 @@ class ChatViewModel(
                                 runStartedAt = 0L,
                                 answer = answer,
                                 transcript = store.messages(chat),
+                                approvals = approvalsFor(chat),
                                 speakerNames = meta.speakerNames,
                                 agentId = meta.agentId,
                                 agentName = meta.agentName,
@@ -529,6 +557,7 @@ class ChatViewModel(
                             isRunning = false,
                             runStartedAt = 0L,
                             transcript = transcript,
+                            approvals = if (chat != null && chatId == chat) approvalsFor(chat) else current.approvals,
                             feed = if (chat != null && chatId == chat) {
                                 current.feed + FeedItem.Failed(e.message ?: "run failed")
                             } else {
@@ -550,6 +579,75 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Answers an approval card. Foreground answers run the continuation immediately; when only
+     * a background runner is available the manager queues it through WorkManager instead.
+     */
+    fun answerApproval(approvalId: Long, option: String) {
+        val manager = approvalManager ?: return
+        val targetThread = chatId ?: return
+        val local = job?.isActive != true
+        val generation = if (local) ++runGeneration else runGeneration
+        var lastTool = "tool"
+        if (local) {
+            _state.update {
+                it.copy(
+                    isRunning = true,
+                    answer = "",
+                    feed = emptyList(),
+                    interactUrl = null,
+                    runStartedAt = SystemClock.elapsedRealtime(),
+                )
+            }
+        }
+        val work = scope.launch {
+            var result: ApprovalResult? = null
+            var failure: String? = null
+            try {
+                result = manager.answerAndResume(
+                    approvalId = approvalId,
+                    option = option,
+                    emit = { event ->
+                        if (local && isActive && chatId == targetThread) {
+                            if (event is LoopEvent.ToolStarted) lastTool = event.name
+                            _state.update { it.withEvent(event, lastTool) }
+                        }
+                    },
+                    runner = newTurnChain?.invoke(assist),
+                    onStateChanged = {
+                        if (chatId == targetThread) reloadStateFromStore(targetThread)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = e.message ?: "run failed"
+            } finally {
+                if (local && generation == runGeneration) {
+                    val failed = (result as? ApprovalResult.Failed)?.message ?: failure
+                    val completedAnswer = (result as? ApprovalResult.Completed)?.answer.orEmpty()
+                    _state.update { current ->
+                        if (chatId != targetThread) {
+                            current.copy(isRunning = false, runStartedAt = 0L)
+                        } else {
+                            current.copy(
+                                isRunning = false,
+                                runStartedAt = 0L,
+                                answer = completedAnswer,
+                                transcript = store.messages(targetThread),
+                                approvals = approvalsFor(targetThread),
+                                feed = if (failed != null) current.feed + FeedItem.Failed(failed) else current.feed,
+                            )
+                        }
+                    }
+                } else if (chatId == targetThread) {
+                    reloadStateFromStore(targetThread)
+                }
+            }
+        }
+        if (local) job = work
     }
 
     /**

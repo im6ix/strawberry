@@ -109,7 +109,10 @@ fun ChatScreen(
     BackHandler(onBack = onBack)
 
     val rows = state.transcript.withIndex()
-        .filter { it.value.role == "user" || it.value.role == "assistant" || it.value.role == "system" }
+        .filter {
+            it.value.role == "user" || it.value.role == "assistant" ||
+                it.value.role == "system" || it.value.role == "approval"
+        }
     val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
     val showTyping = state.isRunning
     val showFeed = state.feed.isNotEmpty()
@@ -261,6 +264,19 @@ fun ChatScreen(
                         onDelete = { pendingDelete = indexed },
                     )
                     "system" -> SystemNoticeRow(message.content)
+                    "approval" -> {
+                        val approval = message.approvalId?.let { id ->
+                            state.approvals.firstOrNull { it.id == id }
+                        }
+                        if (approval != null) {
+                            ApprovalCard(
+                                approval = approval,
+                                speaker = state.speakerNames[approval.requestingAgentId]
+                                    ?: "Agent ${approval.requestingAgentId}",
+                                onOption = { option -> vm.answerApproval(approval.id, option) },
+                            )
+                        }
+                    }
                     else -> {
                         val speaker = message.senderAgentId?.let { id ->
                             state.speakerNames[id] ?: "Agent $id"

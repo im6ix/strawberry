@@ -2,11 +2,22 @@ package ai.strawberry.schedule
 
 import ai.strawberry.AppPrefs
 import ai.strawberry.agent.AgentLoop
+import ai.strawberry.agent.AskUserTool
+import ai.strawberry.agent.BackgroundCheckpoint
+import ai.strawberry.agent.ChainCheckpoint
+import ai.strawberry.agent.ChainCheckpointCodec
+import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.LoopParkSignal
+import ai.strawberry.agent.LoopResume
 import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.PolicyGate
 import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.ScheduleRunContext
 import ai.strawberry.agent.SystemPrompt
+import ai.strawberry.agent.Tool
 import ai.strawberry.agent.ToolRegistry
+import ai.strawberry.agent.TranscriptRenderer
+import ai.strawberry.approval.BackgroundResumeResult
 import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.browse.ChallengeDetector
@@ -19,6 +30,8 @@ import ai.strawberry.net.GoApiClient
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
@@ -34,6 +47,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import org.json.JSONArray
 
 internal const val GO_API_ENDPOINT = "https://opencode.ai/zen/go/v1/chat/completions"
 
@@ -53,6 +67,11 @@ class ProductionBackgroundAgentFactory(
     },
     private val agentStore: AgentStore? = null,
     private val chatStore: ChatStore? = null,
+    private val approvalStore: ApprovalStore? = null,
+    private val approvalTtlMillis: () -> Long = {
+        ai.strawberry.agent.TurnChainRunner.DEFAULT_APPROVAL_TTL_MS
+    },
+    private val onApprovalCreated: ((Approval) -> Unit)? = null,
 ) : BackgroundAgentFactory {
 
     private val appContext = context.applicationContext
@@ -63,6 +82,135 @@ class ProductionBackgroundAgentFactory(
 
         val engine = webEngineFactory()
         val cache = PageCache()
+        val registry = buildRegistry(schedule, cache, engine)
+        val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
+        val owner = chatStore?.threadOwnerAgentId(schedule.chatId)
+            ?: runCatching { agentStore?.strawberry()?.id }.getOrNull()
+            ?: runCatching { chatStore?.strawberryAgentId() }.getOrNull()
+        val agent = owner?.let { agentStore?.get(it) }
+        val modelId = agent?.modelId?.takeIf { it.isNotBlank() }
+            ?: schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
+        val team = agent?.let { current -> agentStore?.directory(current.id) }.orEmpty()
+        val now = clock.instant().atZone(zone)
+        val prompt = if (agent != null) {
+            SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
+        } else {
+            SystemPrompt.text(now)
+        }
+        val loop = AgentLoop(
+            client = client,
+            registry = registry,
+            cache = cache,
+            systemPrompt = prompt,
+            runInfo = {
+                runInfo(
+                    schedule = schedule,
+                    scheduleRunId = run.id,
+                    agentId = agent?.id ?: owner,
+                    agentName = agent?.name.orEmpty(),
+                    modelId = modelId,
+                )
+            },
+        )
+
+        return object : BackgroundAgent {
+            private var closed = false
+
+            override suspend fun run(prompt: String): String = try {
+                loop.run(modelId, ChatMessage("user", prompt), emptyList()) { }
+            } catch (signal: LoopParkSignal) {
+                val approval = parkSignal(
+                    schedule = schedule,
+                    scheduleRunId = run.id,
+                    signal = signal,
+                    prompt = prompt,
+                    fallbackAgentId = owner,
+                )
+                throw BackgroundRunParkedException(approval.id)
+            }
+
+            override fun close() {
+                if (closed) return
+                closed = true
+                closeEngine(engine)
+            }
+        }
+    }
+
+    /**
+     * Resumes a scheduled run's parked agent loop with the user's decision, parking again if
+     * another approval is required before the final answer.
+     */
+    suspend fun resumeParked(
+        approval: Approval,
+        checkpoint: ChainCheckpoint,
+        resume: LoopResume,
+        emit: (LoopEvent) -> Unit,
+    ): BackgroundResumeResult {
+        val background = checkpoint.background
+            ?: return BackgroundResumeResult.Failed("the scheduled checkpoint was incomplete")
+        val schedule = scheduleStore.get(background.scheduleId)
+            ?: return BackgroundResumeResult.Failed("the schedule no longer exists")
+        val snapshot = checkpoint.frames.lastOrNull()
+            ?: return BackgroundResumeResult.Failed("the parked run was incomplete")
+        val apiKey = secure.apiKey().orEmpty()
+        if (apiKey.isBlank()) {
+            return BackgroundResumeResult.Failed("no API key is saved", "No API key is saved.")
+        }
+        val engine = webEngineFactory()
+        try {
+            val cache = PageCache().also { it.restore(snapshot.cachePages) }
+            val registry = buildRegistry(schedule, cache, engine)
+            val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
+            val agentId = snapshot.agentId ?: checkpoint.targetIds.firstOrNull() ?: approval.requestingAgentId
+            val agent = agentStore?.get(agentId)
+            val modelId = snapshot.model.ifBlank {
+                agent?.modelId?.takeIf { it.isNotBlank() } ?: schedule.modelId
+            }
+            val loop = AgentLoop(
+                client = client,
+                registry = registry,
+                cache = cache,
+                systemPrompt = snapshot.system.content,
+                runInfo = {
+                    runInfo(
+                        schedule = schedule,
+                        scheduleRunId = background.scheduleRunId,
+                        agentId = agentId,
+                        agentName = agent?.name.orEmpty(),
+                        modelId = modelId,
+                    )
+                },
+                providedToolSchemas = JSONArray(snapshot.baseToolsJson),
+            )
+            val newMessages = newMessages(
+                threadId = schedule.chatId,
+                agentId = agentId,
+                watermark = checkpoint.watermarkMessageId,
+            )
+            return try {
+                val answer = loop.resume(modelId, snapshot, resume, emit, newMessages)
+                BackgroundResumeResult.Answer(answer)
+            } catch (signal: LoopParkSignal) {
+                val next = parkSignal(
+                    schedule = schedule,
+                    scheduleRunId = background.scheduleRunId,
+                    signal = signal,
+                    prompt = checkpoint.prompt,
+                    fallbackAgentId = agentId,
+                )
+                BackgroundResumeResult.Parked(next.id)
+            }
+        } finally {
+            closeEngine(engine)
+        }
+    }
+
+    private fun buildRegistry(
+        schedule: Schedule,
+        cache: PageCache,
+        engine: AndroidWebViewEngine,
+    ): ToolRegistry {
         val pageHttp = OkHttpClient().newBuilder().cookieJar(WebViewCookieJar()).build()
         val fast = FastFetcher(pageHttp)
         val searcher = DdgSearcher(OkHttpClient())
@@ -75,58 +223,107 @@ class ProductionBackgroundAgentFactory(
                 override suspend fun request(url: String): Boolean = false
             },
         )
-        val registry = ToolRegistry(
-            listOf(
-                WebSearchTool(searcher),
-                VisitTool(fetch),
-                FindOnPageTool(),
-                InteractTool(engine),
-                ScheduleRecordObservationTool(scheduleStore, clock),
+        val tools: List<Tool> = listOf(
+            WebSearchTool(searcher),
+            VisitTool(fetch),
+            FindOnPageTool(),
+            InteractTool(engine),
+            ScheduleRecordObservationTool(scheduleStore, clock),
+            AskUserTool(),
+        )
+        return ToolRegistry(PolicyGate.wrap(tools))
+    }
+
+    private fun runInfo(
+        schedule: Schedule,
+        scheduleRunId: Long,
+        agentId: Long?,
+        agentName: String,
+        modelId: String,
+    ): RunInfo = RunInfo(
+        chatId = schedule.chatId,
+        modelId = modelId,
+        scheduleRun = ScheduleRunContext(schedule.id, scheduleRunId),
+        clock = clock,
+        agentId = agentId,
+        threadId = schedule.chatId,
+        agentName = agentName,
+        hasGrant = { capability ->
+            agentId != null && agentStore?.hasGrant(agentId, capability.key) == true
+        },
+    )
+
+    private fun newMessages(
+        threadId: Long,
+        agentId: Long,
+        watermark: Long?,
+    ): List<ChatMessage> {
+        if (watermark == null || chatStore == null) return emptyList()
+        val names = agentStore?.list()?.associate { it.id to it.name }.orEmpty()
+        return chatStore.messageRows(threadId)
+            .filter { it.id > watermark }
+            .mapNotNull { row -> TranscriptRenderer.toChatMessage(agentId, names, row.message) }
+    }
+
+    private fun parkSignal(
+        schedule: Schedule,
+        scheduleRunId: Long,
+        signal: LoopParkSignal,
+        prompt: String,
+        fallbackAgentId: Long?,
+    ): Approval {
+        val store = approvalStore
+            ?: error("ApprovalStore is required to park a background approval")
+        val deepest = signal.frames.lastOrNull()
+            ?: error("parked background chain has no frames")
+        val requestingAgentId = deepest.agentId ?: fallbackAgentId
+            ?: error("parked background frame has no agent")
+        val pendingCall = deepest.pendingCalls.firstOrNull()
+        val request = signal.request
+        val now = clock.millis()
+        val checkpoint = ChainCheckpoint(
+            threadId = schedule.chatId,
+            targetIds = listOf(requestingAgentId),
+            targetIndex = 0,
+            answers = emptyList(),
+            turnCounter = 1,
+            visitedSignatures = emptySet(),
+            prompt = prompt,
+            promptMessageId = null,
+            attachmentPath = null,
+            attachmentMime = null,
+            rootImages = emptyList(),
+            frames = signal.frames,
+            background = BackgroundCheckpoint(
+                scheduleId = schedule.id,
+                scheduleRunId = scheduleRunId,
+                revision = schedule.revision,
+                mode = schedule.mode.name.lowercase(),
             ),
         )
-        val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
-        val owner = chatStore?.threadOwnerAgentId(schedule.chatId)
-            ?: runCatching { agentStore?.strawberry()?.id }.getOrNull()
-            ?: runCatching { chatStore?.strawberryAgentId() }.getOrNull()
-        val agent = owner?.let { agentStore?.get(it) }
-        val modelId = agent?.modelId?.takeIf { it.isNotBlank() }
-            ?: schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
-        val team = agent?.let { current -> agentStore?.directory(current.id) }.orEmpty()
-        val now = clock.instant().atZone(zone)
-        val prompt = if (agent != null) {
-            // Scheduled runs stay on the compatibility loop in this phase, so the prompt must
-            // not advertise the turn-chain delegate tool that this registry does not expose.
-            SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
-        } else {
-            SystemPrompt.text(now)
-        }
-        val loop = AgentLoop(
-            client = client,
-            registry = registry,
-            cache = cache,
-            systemPrompt = prompt,
-            runInfo = {
-                RunInfo(
-                    chatId = schedule.chatId,
-                    modelId = modelId,
-                    scheduleRun = ScheduleRunContext(schedule.id, run.id),
-                    clock = clock,
-                    agentId = agent?.id ?: owner,
-                    threadId = schedule.chatId,
-                )
+        val approval = store.createPending(
+            threadId = schedule.chatId,
+            requestingAgentId = requestingAgentId,
+            kind = request.kind,
+            capability = request.capability?.key,
+            toolName = pendingCall?.name,
+            toolCallId = pendingCall?.id,
+            question = request.question,
+            options = request.options,
+            expiresAt = now + approvalTtlMillis().coerceAtLeast(0L),
+            now = now,
+            checkpointPayload = { messageId ->
+                ChainCheckpointCodec.encode(checkpoint.copy(watermarkMessageId = messageId))
             },
         )
+        onApprovalCreated?.invoke(approval)
+        return approval
+    }
 
-        return object : BackgroundAgent {
-            private var closed = false
-
-            override suspend fun run(prompt: String): String =
-                loop.run(modelId, ChatMessage("user", prompt), emptyList()) { }
-
-            override fun close() {
-                if (closed) return
-                closed = true
-                runBlocking(Dispatchers.Main.immediate) { withContext(NonCancellable) { engine.close() } }
+    private fun closeEngine(engine: AndroidWebViewEngine) {
+        runCatching {
+            runBlocking(Dispatchers.Main.immediate) {
+                withContext(NonCancellable) { engine.close() }
             }
         }
     }

@@ -45,12 +45,14 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     val defaultModelId by vm.defaultModelId.collectAsState()
     val hasApiKey by vm.hasApiKey.collectAsState()
     val chatCount by vm.chatCount.collectAsState()
+    val approvalTtlHours by vm.approvalTtlHours.collectAsState()
 
     var editName by remember { mutableStateOf(false) }
     var editKey by remember { mutableStateOf(false) }
     var clearHistory by remember { mutableStateOf(false) }
     var showLicenses by remember { mutableStateOf(false) }
     var modelMenu by remember { mutableStateOf(false) }
+    var chooseApprovalTtl by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.refresh() }
     BackHandler(onBack = onBack)
@@ -165,6 +167,28 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     FocusRow(
+                        description = "Approval expiry: ${approvalTtlHours} hours",
+                        onClick = { chooseApprovalTtl = true },
+                    ) {
+                        Text(
+                            text = "Approval expiry",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (approvalTtlHours == 1L) "1 hour" else "$approvalTtlHours hours",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Chevron("⌄")
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    FocusRow(
                         description = "Clear chat history",
                         onClick = { clearHistory = true },
                     ) {
@@ -234,6 +258,46 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { clearHistory = false }) {
                     Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+        )
+    }
+
+    if (chooseApprovalTtl) {
+        AlertDialog(
+            onDismissRequest = { chooseApprovalTtl = false },
+            title = { Text("Approval expiry", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column {
+                    Text(
+                        "Unanswered approval cards expire after this long.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    listOf(1L, 6L, 12L, 24L, 48L, 72L).forEach { hours ->
+                        TextButton(
+                            onClick = {
+                                vm.setApprovalTtlHours(hours)
+                                chooseApprovalTtl = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (hours == 1L) "1 hour" else "$hours hours",
+                                color = if (hours == approvalTtlHours) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { chooseApprovalTtl = false }) {
+                    Text("Close", color = MaterialTheme.colorScheme.primary)
                 }
             },
             containerColor = MaterialTheme.colorScheme.surface,

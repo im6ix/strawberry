@@ -40,6 +40,9 @@ class SettingsViewModel(
     private val _chatCount = MutableStateFlow(store.summaries().size)
     val chatCount: StateFlow<Int> = _chatCount.asStateFlow()
 
+    private val _approvalTtlHours = MutableStateFlow(AppPrefs.approvalTtlHours(prefs))
+    val approvalTtlHours: StateFlow<Long> = _approvalTtlHours.asStateFlow()
+
     init {
         scope.launch { refresh() }
         scope.launch {
@@ -55,6 +58,7 @@ class SettingsViewModel(
     fun refresh() {
         _displayName.value = AppPrefs.displayName(prefs)
         _chatCount.value = store.summaries().size
+        _approvalTtlHours.value = AppPrefs.approvalTtlHours(prefs)
     }
 
     fun saveApiKey(k: String) {
@@ -74,6 +78,11 @@ class SettingsViewModel(
     fun setDefaultModel(id: String) {
         AppPrefs.setDefaultModel(prefs, id)
         _defaultModelId.value = id
+    }
+
+    fun setApprovalTtlHours(hours: Long) {
+        AppPrefs.setApprovalTtlHours(prefs, hours)
+        _approvalTtlHours.value = AppPrefs.approvalTtlHours(prefs)
     }
 
     fun clearHistory() {

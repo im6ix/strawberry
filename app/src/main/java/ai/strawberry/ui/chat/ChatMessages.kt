@@ -1,5 +1,7 @@
 package ai.strawberry.ui.chat
 
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.ui.markdown.MarkdownText
 import android.content.ClipData
@@ -38,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +87,84 @@ internal fun AssistantMessageRow(content: String, speaker: String? = null) {
                     content,
                     Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
+            }
+        }
+    }
+}
+
+
+/** Inline approval card with fixed option buttons; answered/expired cards stay in place. */
+@Composable
+internal fun ApprovalCard(
+    approval: Approval,
+    speaker: String,
+    onOption: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .testTag("approval-card"),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+            ),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                if (speaker.isNotBlank()) {
+                    Text(
+                        text = speaker,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(
+                    text = approval.question,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(8.dp))
+                when (approval.status) {
+                    ApprovalStatus.PENDING -> {
+                        approval.options.forEach { option ->
+                            TextButton(
+                                onClick = { onOption(option) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = option,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (option == ai.strawberry.store.Approval.OPTION_CANCEL) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    ApprovalStatus.ANSWERED -> Text(
+                        text = "Answered: ${approval.answer.orEmpty()}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    ApprovalStatus.CANCELLED -> Text(
+                        text = "Cancelled",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ApprovalStatus.EXPIRED -> Text(
+                        text = "Expired",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

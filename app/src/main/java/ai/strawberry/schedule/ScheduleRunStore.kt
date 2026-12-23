@@ -259,6 +259,29 @@ internal class ScheduleRunStore(
         }
     }
 
+    /** Updates a run that was parked on an approval once its continuation finishes. */
+    fun finishParkedRun(
+        runId: Long,
+        status: RunStatus,
+        error: String? = null,
+        messageId: Long? = null,
+        now: Long,
+    ): Boolean {
+        val values = ContentValues().apply {
+            put("finished_at", now)
+            put("status", status.db())
+            putNullableString("error", error)
+            putNullableLong("message_id", messageId)
+        }
+        val updated = database.writableDatabase.update(
+            "schedule_runs",
+            values,
+            "id = ? AND status = ?",
+            arrayOf(runId.toString(), RunStatus.PARKED.db()),
+        )
+        return updated == 1
+    }
+
     /** Marks RUNNING rows that do not belong to this live store instance as interrupted/cancelled. */
     fun recoverInterruptedRuns(now: Long): Int {
         val db = database.writableDatabase

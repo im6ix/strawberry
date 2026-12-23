@@ -5,6 +5,7 @@ import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
+import ai.strawberry.store.Approval
 import ai.strawberry.store.StoredMessage
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -52,6 +53,7 @@ data class ChatUiState(
     val isRunning: Boolean = false,
     val answer: String = "",
     val transcript: List<StoredMessage> = emptyList(),
+    val approvals: List<Approval> = emptyList(),
     val modelId: String = ModelCatalog.defaultId,
     val memberModelIds: List<String> = emptyList(),
     val chatId: Long? = null,

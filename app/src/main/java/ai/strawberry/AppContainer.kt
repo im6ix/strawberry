@@ -1,6 +1,18 @@
 package ai.strawberry
 
 import ai.strawberry.agent.Tool
+import ai.strawberry.agent.TurnChainRunner
+import ai.strawberry.approval.ApprovalCleanupWorker
+import ai.strawberry.approval.ApprovalContinuationWorker
+import ai.strawberry.approval.ApprovalManager
+import ai.strawberry.approval.ApprovalWorkScheduler
+import ai.strawberry.approval.WorkManagerApprovalWorkScheduler
+import ai.strawberry.browse.AndroidWebViewEngine
+import ai.strawberry.browse.AssistGateway
+import ai.strawberry.browse.ChallengeDetector
+import ai.strawberry.browse.FastFetcher
+import ai.strawberry.browse.FetchEngine
+import ai.strawberry.browse.WebViewCookieJar
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.notify.AppPresence
@@ -12,17 +24,23 @@ import ai.strawberry.schedule.ScheduleScheduler
 import ai.strawberry.schedule.ScheduleStore
 import ai.strawberry.schedule.ScheduleWorker
 import ai.strawberry.schedule.WorkManagerScheduleScheduler
+import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.KeystoreKeyProvider
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
+import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
+import ai.strawberry.tools.FindOnPageTool
+import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleCancelTool
 import ai.strawberry.tools.ScheduleCreateTool
 import ai.strawberry.tools.ScheduleListTool
 import ai.strawberry.tools.SchedulePauseTool
 import ai.strawberry.tools.ScheduleUpdateTool
+import ai.strawberry.tools.VisitTool
+import ai.strawberry.tools.WebSearchTool
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.work.ListenableWorker
@@ -30,6 +48,11 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import java.time.Clock
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 
 /** Shared app graph: stores, prefs, scheduler, notifications, tools, and background worker wiring. */
 class AppContainer(
@@ -38,6 +61,7 @@ class AppContainer(
     zone: ZoneId = ZoneId.systemDefault(),
     keyProvider: KeyProvider = KeystoreKeyProvider(),
     private val schedulerOverride: ScheduleScheduler? = null,
+    private val approvalWorkSchedulerOverride: ApprovalWorkScheduler? = null,
     private val modelFactory: ((String, String) -> ChatModel)? = null,
 ) {
     val appContext: Context = context.applicationContext
@@ -46,6 +70,7 @@ class AppContainer(
     val secure: SecurePrefs = SecurePrefs(prefs, keyProvider)
     val chatStore: ChatStore = ChatStore(appContext)
     val agentStore: AgentStore = AgentStore(appContext)
+    val approvalStore: ApprovalStore = ApprovalStore(appContext)
     val scheduleStore: ScheduleStore = ScheduleStore(appContext)
     val chatEvents: ChatEvents = ChatEvents()
     val presence: AppPresence = AppPresence()
@@ -55,12 +80,36 @@ class AppContainer(
 
     init {
         scheduleStore.recoverInterruptedRuns(clock.millis())
+        runCatching { approvalManager.expireOverdue() }
     }
 
     // Deferred so constructing the application graph in unit tests does not require
     // WorkManager to be initialized before a test scheduler override is supplied.
     val scheduler: ScheduleScheduler by lazy {
         schedulerOverride ?: WorkManagerScheduleScheduler(appContext, clock = this.clock)
+    }
+
+    val approvalWorkScheduler: ApprovalWorkScheduler by lazy {
+        approvalWorkSchedulerOverride ?: WorkManagerApprovalWorkScheduler(appContext)
+    }
+
+    val backgroundAgentFactory: ProductionBackgroundAgentFactory by lazy {
+        ProductionBackgroundAgentFactory(
+            context = appContext,
+            prefs = prefs,
+            secure = secure,
+            scheduleStore = scheduleStore,
+            clock = this.clock,
+            zone = zone,
+            modelFactory = modelFactory ?: { key, session ->
+                GoApiClient(GO_API_ENDPOINT, key, session)
+            },
+            agentStore = agentStore,
+            chatStore = chatStore,
+            approvalStore = approvalStore,
+            approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
+            onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
+        )
     }
 
     val scheduledRunExecutor: ScheduledRunExecutor by lazy {
@@ -70,20 +119,26 @@ class AppContainer(
             scheduler = scheduler,
             notifier = notifier,
             chatEvents = chatEvents,
-            agentFactory = ProductionBackgroundAgentFactory(
-                context = appContext,
-                prefs = prefs,
-                secure = secure,
-                scheduleStore = scheduleStore,
-                clock = this.clock,
-                zone = zone,
-                modelFactory = modelFactory ?: { key, session ->
-                    GoApiClient(GO_API_ENDPOINT, key, session)
-                },
-                agentStore = agentStore,
-                chatStore = chatStore,
-            ),
+            agentFactory = backgroundAgentFactory,
             clock = this.clock,
+        )
+    }
+
+    val approvalManager: ApprovalManager by lazy {
+        ApprovalManager(
+            approvals = approvalStore,
+            agents = agentStore,
+            chatStore = chatStore,
+            scheduleStore = scheduleStore,
+            notifier = notifier,
+            presence = presence,
+            chatEvents = chatEvents,
+            scheduler = approvalWorkScheduler,
+            clock = this.clock,
+            backgroundResume = { approval, checkpoint, resume, emit ->
+                backgroundAgentFactory.resumeParked(approval, checkpoint, resume, emit)
+            },
+            localResume = { approvalId, emit -> resumeForegroundLocally(approvalId, emit) },
         )
     }
 
@@ -102,6 +157,59 @@ class AppContainer(
         ScheduleCancelTool(scheduleStore, scheduler),
     )
 
+    fun createChatModel(apiKey: String, sessionId: String): ChatModel =
+        modelFactory?.invoke(apiKey, sessionId) ?: GoApiClient(GO_API_ENDPOINT, apiKey, sessionId)
+
+    /** Builds a self-contained runner for resuming a parked foreground chain in a worker. */
+    internal suspend fun resumeForegroundLocally(
+        approvalId: Long,
+        emit: (ai.strawberry.agent.LoopEvent) -> Unit,
+    ): ai.strawberry.agent.TurnChainResult {
+        val engine = AndroidWebViewEngine(appContext)
+        return try {
+            val gateway = object : AssistGateway {
+                override suspend fun request(url: String): Boolean = false
+            }
+            val key = secure.apiKey().orEmpty()
+            val client = createChatModel(key, AppPrefs.sessionId(prefs))
+            val http = OkHttpClient()
+            val pageHttp = http.newBuilder().cookieJar(WebViewCookieJar()).build()
+            val fast = FastFetcher(pageHttp)
+            val searcher = DdgSearcher(http)
+            val runner = TurnChainRunner(
+                store = chatStore,
+                agents = agentStore,
+                client = client,
+                defaultModel = { AppPrefs.defaultModel(prefs) },
+                toolFactory = { _, _, cache ->
+                    val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
+                    listOf(
+                        WebSearchTool(searcher),
+                        VisitTool(fetch),
+                        FindOnPageTool(),
+                        InteractTool(engine),
+                    ) + foregroundScheduleTools()
+                },
+                approvalStore = approvalStore,
+                approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
+                onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
+                clock = clock,
+                zone = zone,
+            )
+            runner.resumeApproval(approvalId, emit)
+        } finally {
+            runCatching {
+                runBlocking(Dispatchers.Main.immediate) {
+                    withContext(NonCancellable) { engine.close() }
+                }
+            }
+        }
+    }
+
+    fun scheduleApprovalCleanup() {
+        runCatching { approvalWorkScheduler.scheduleCleanup() }
+    }
+
     fun clearSchedules() {
         scheduler.cancelAll()
         scheduleStore.clearAll()
@@ -114,10 +222,15 @@ class AppContainer(
             workerClassName: String,
             workerParameters: WorkerParameters,
         ): ListenableWorker? {
-            if (workerClassName == ScheduleWorker::class.java.name) {
-                return ScheduleWorker(appContext, workerParameters, scheduledRunExecutor)
+            return when (workerClassName) {
+                ScheduleWorker::class.java.name ->
+                    ScheduleWorker(appContext, workerParameters, scheduledRunExecutor)
+                ApprovalContinuationWorker::class.java.name ->
+                    ApprovalContinuationWorker(appContext, workerParameters, approvalManager)
+                ApprovalCleanupWorker::class.java.name ->
+                    ApprovalCleanupWorker(appContext, workerParameters, approvalManager)
+                else -> null
             }
-            return null
         }
     }
 }

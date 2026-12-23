@@ -125,6 +125,49 @@ class AgentStore(context: Context) {
         return checkNotNull(get(agent.id))
     }
 
+    /** Persistent capability grants are per agent + capability and never shared between agents. */
+    fun hasGrant(agentId: Long, capability: String): Boolean =
+        helper.readableDatabase.rawQuery(
+            "SELECT 1 FROM grants WHERE agent_id = ? AND capability = ? LIMIT 1",
+            arrayOf(agentId.toString(), capability),
+        ).use { it.moveToFirst() }
+
+    fun grants(agentId: Long): Set<String> =
+        helper.readableDatabase.query(
+            "grants",
+            arrayOf("capability"),
+            "agent_id = ?",
+            arrayOf(agentId.toString()),
+            null,
+            null,
+            "capability ASC",
+        ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+
+    fun grant(
+        agentId: Long,
+        capability: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (get(agentId) == null) return false
+        val clean = capability.trim()
+        if (clean.isEmpty()) return false
+        helper.writableDatabase.insertWithOnConflict(
+            "grants",
+            null,
+            ContentValues().apply {
+                put("agent_id", agentId)
+                put("capability", clean)
+                put("created_at", now)
+            },
+            android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE,
+        )
+        return true
+    }
+
+    fun revokeGrants(agentId: Long) {
+        helper.writableDatabase.delete("grants", "agent_id = ?", arrayOf(agentId.toString()))
+    }
+
     private fun uniqueName(base: String, excludeId: Long? = null): String {
         val taken = list()
             .filter { it.id != excludeId }

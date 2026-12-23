@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 internal object ConversationSchema {
     const val DB_NAME = "strawberry.db"
-    const val DB_VERSION = 5
+    const val DB_VERSION = 6
 
     const val STRAWBERRY_NAME = "Strawberry"
     const val STRAWBERRY_DESCRIPTION =
@@ -77,6 +77,46 @@ internal object ConversationSchema {
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_threads_owner ON threads(owner_agent_id)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS approvals (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "thread_id INTEGER NOT NULL, " +
+                "requesting_agent_id INTEGER NOT NULL, " +
+                "kind TEXT NOT NULL, " +
+                "capability TEXT, " +
+                "tool_name TEXT, " +
+                "tool_call_id TEXT, " +
+                "question TEXT NOT NULL, " +
+                "options TEXT NOT NULL, " +
+                "status TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, " +
+                "expires_at INTEGER NOT NULL, " +
+                "answered_at INTEGER, " +
+                "answer TEXT, " +
+                "message_id INTEGER)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, expires_at)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS run_checkpoints (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "thread_id INTEGER NOT NULL, " +
+                "approval_id INTEGER NOT NULL, " +
+                "payload TEXT NOT NULL, " +
+                "status TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, " +
+                "expires_at INTEGER NOT NULL)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_checkpoints_thread ON run_checkpoints(thread_id, status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_checkpoints_approval ON run_checkpoints(approval_id, status)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS grants (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "agent_id INTEGER NOT NULL, " +
+                "capability TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, " +
+                "UNIQUE(agent_id, capability))",
+        )
         RecallIndex.ensure(db)
     }
 

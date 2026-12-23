@@ -6,6 +6,8 @@ import org.json.JSONObject
 
 interface Tool {
     val name: String
+    /** Non-null when the runtime must check a per-agent capability grant before executing. */
+    val capability: Capability? get() = null
     fun schema(): JSONObject
     suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult
 }
@@ -27,6 +29,9 @@ data class RunInfo(
     val threadId: Long? = null,
     val isGroupThread: Boolean = false,
     val delegate: (suspend (String, String) -> ToolResult)? = null,
+    val agentName: String = "",
+    val delegationDepth: Int = 0,
+    val hasGrant: (Capability) -> Boolean = { false },
 )
 
 class RunContext(
@@ -39,6 +44,13 @@ class PageCache {
     private val byUrl = LinkedHashMap<String, ExtractedPage>()
 
     val size: Int get() = byUrl.size
+
+    fun snapshot(): List<ExtractedPage> = byUrl.values.toList()
+
+    fun restore(pages: List<ExtractedPage>) {
+        byUrl.clear()
+        pages.forEach { page -> byUrl[page.url] = page }
+    }
 
     fun get(url: String): ExtractedPage? = byUrl[url]
 

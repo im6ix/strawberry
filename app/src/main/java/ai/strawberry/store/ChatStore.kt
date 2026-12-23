@@ -272,7 +272,11 @@ open class ChatStore(context: android.content.Context) {
     fun messageRows(threadId: Long): List<StoredThreadMessage> {
         val rows = readableDatabase.query(
             "messages",
-            arrayOf("id", "role", "content", "attachment_path", "attachment_mime", "sender_agent_id"),
+            arrayOf(
+                "id", "role", "content", "attachment_path", "attachment_mime",
+                "sender_agent_id",
+                "(SELECT a.id FROM approvals a WHERE a.message_id = messages.id LIMIT 1)",
+            ),
             "thread_id = ?",
             arrayOf(threadId.toString()),
             null,
@@ -290,6 +294,7 @@ open class ChatStore(context: android.content.Context) {
                         attachmentPath = cursor.getString(3),
                         attachmentMime = cursor.getString(4),
                         senderAgentId = if (cursor.isNull(5)) null else cursor.getLong(5),
+                        approvalId = if (cursor.isNull(6)) null else cursor.getLong(6),
                     ),
                 )
             }
@@ -327,6 +332,8 @@ open class ChatStore(context: android.content.Context) {
         db.beginTransaction()
         try {
             RecallIndex.deleteThread(db, threadId)
+            db.delete("run_checkpoints", "thread_id = ?", arrayOf(threadId.toString()))
+            db.delete("approvals", "thread_id = ?", arrayOf(threadId.toString()))
             db.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
             db.delete("thread_members", "thread_id = ?", arrayOf(threadId.toString()))
             db.delete("threads", "id = ?", arrayOf(threadId.toString()))
@@ -523,6 +530,8 @@ open class ChatStore(context: android.content.Context) {
         db.beginTransaction()
         try {
             RecallIndex.clear(db)
+            db.delete("run_checkpoints", null, null)
+            db.delete("approvals", null, null)
             db.delete("messages", null, null)
             db.delete("thread_members", null, null)
             db.delete("threads", null, null)
