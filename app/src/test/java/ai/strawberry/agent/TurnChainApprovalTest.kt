@@ -428,7 +428,7 @@ class TurnChainApprovalTest {
         assertEquals(Capability.SPAWN_AGENT, PolicyGate.capabilityForToolName("spawn_agent"))
         assertEquals(false, Capability.SPAWN_AGENT.allowsPersistentGrant)
         val spawnOptions = PolicyGate.requestFor("Strawberry", Capability.SPAWN_AGENT).options
-        assertEquals(listOf("Allow once", "Cancel"), spawnOptions)
+        assertEquals(listOf("Create", "Cancel"), spawnOptions)
     }
 
     @Test

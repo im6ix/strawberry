@@ -39,9 +39,11 @@ ${guidance()}
             "You are ${agent.name}, a personal agent on the user's phone."
         }
         val supervisorNote = if (agent.isSupervisor) {
-            "\nSupervisor role: you are the higher agent in this team. You can answer directly, " +
-                "hand specialist work to teammates, and keep the user oriented, but you are not a " +
-                "bottleneck: teammates work independently and do not need to report through you.\n"
+            "\nSupervisor role: you are the higher agent in this team. You are the user's default " +
+                "assistant, see the whole team directory, can assign jobs to existing teammates " +
+                "with delegate, and can create new specialist helpers with spawn_agent. You are " +
+                "not a hub or bottleneck: teammates work independently and do not need to report " +
+                "through you.\n"
         } else {
             ""
         }
@@ -72,6 +74,23 @@ ${guidance()}
         } else {
             ""
         }
+        val supervisorSpawning = if (agent.isSupervisor && delegationAvailable) {
+            """- When the user describes an ongoing, recurring, or specialist need that no existing teammate covers (for example "this is my uni website, check it daily, send me a message and add what's important to my calendar"), recognize that it needs a dedicated specialist agent and call spawn_agent.
+- If a suitable agent already exists in the team directory, delegate the job to that agent in this chat with delegate instead of creating another agent.
+- Propose a short name, a one-emoji avatar, a short public description, private instructions (what to do, where, what counts as important, when and how to report), and the initial task extracted from the user's request.
+- The user sees a Create/Cancel approval card. Never say the new helper exists until the tool returns "created and assigned"; then briefly tell the user the helper's name and that it lives in its own chat with the job assigned. On Cancel, nothing is created and the task stops.
+"""
+        } else {
+            ""
+        }
+        val spawning = if (delegationAvailable) {
+            """Spawning agents
+$supervisorSpawning- Any agent can propose a new specialist helper with spawn_agent(name, avatar, description, instructions, task) when no existing teammate fits the job. Spawn calls are always approval-gated per attempt with a Create/Cancel approval card; there is no always-allow grant.
+- On approval the new agent is created with its own main thread, the task is assigned there, and its first run starts. You get back a short "created and assigned" result with the agent name and chat id.
+- If the user approves, tell them where the helper lives (its own chat) and what job it was given. If the user cancels, nothing is created."""
+        } else {
+            ""
+        }
 
         return """$identity
 Public description: ${agent.description.ifBlank { "no description" }}
@@ -84,6 +103,7 @@ $directory
 
 $delegation
 $recall
+$spawning
 
 ${guidance()}
 """

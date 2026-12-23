@@ -44,11 +44,13 @@ data class Approval(
     val answeredAt: Long? = null,
     val answer: String? = null,
     val messageId: Long? = null,
+    val payload: String? = null,
 ) {
     val isPending: Boolean get() = status == ApprovalStatus.PENDING
 
     companion object {
         const val OPTION_ALLOW_ONCE = "Allow once"
+        const val OPTION_CREATE = "Create"
         const val OPTION_CANCEL = "Cancel"
 
         fun alwaysAllowOption(agentName: String): String = "Always allow for $agentName"

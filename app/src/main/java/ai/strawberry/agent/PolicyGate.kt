@@ -30,6 +30,7 @@ data class ApprovalRequest(
     val capability: Capability? = null,
     val question: String,
     val options: List<String>,
+    val payload: String? = null,
 )
 
 /** Thrown by a tool (or the runtime gate) when the current tool call must wait for approval. */
@@ -42,6 +43,8 @@ class GatedTool(
 ) : Tool {
     override val name: String get() = delegate.name
     override fun schema(): JSONObject = delegate.schema()
+    override fun approvalGate(args: JSONObject, ctx: RunContext): ToolGate? =
+        delegate.approvalGate(args, ctx)
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult =
         delegate.execute(args, ctx)
 }
@@ -63,15 +66,20 @@ object PolicyGate {
 
     fun requestFor(agentName: String, capability: Capability): ApprovalRequest {
         val name = agentName.trim().ifBlank { "This agent" }
+        val spawn = capability == Capability.SPAWN_AGENT
         val options = buildList {
-            add(Approval.OPTION_ALLOW_ONCE)
+            add(if (spawn) Approval.OPTION_CREATE else Approval.OPTION_ALLOW_ONCE)
             if (capability.allowsPersistentGrant) add(Approval.alwaysAllowOption(name))
             add(Approval.OPTION_CANCEL)
         }
         return ApprovalRequest(
             kind = ApprovalKind.POLICY_GATE,
             capability = capability,
-            question = "$name wants to ${capability.action}. Allow?",
+            question = if (spawn) {
+                "$name wants to create a new agent. Create it?"
+            } else {
+                "$name wants to ${capability.action}. Allow?"
+            },
             options = options,
         )
     }

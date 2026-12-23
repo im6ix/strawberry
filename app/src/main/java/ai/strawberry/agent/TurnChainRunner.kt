@@ -65,6 +65,7 @@ class TurnChainRunner(
     private val approvalStore: ApprovalStore? = null,
     private val approvalTtlMillis: () -> Long = { DEFAULT_APPROVAL_TTL_MS },
     private val onApprovalCreated: ((Approval) -> Unit)? = null,
+    private val spawnStarter: (suspend (Agent, AgentThread, String) -> Unit)? = null,
 ) {
 
     private val contextAssembler = ContextAssembler()
@@ -401,7 +402,25 @@ class TurnChainRunner(
         if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
         if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
         if (tools.none { it.name == AskUserTool().name }) tools += AskUserTool()
+        if (tools.none { it.name == SpawnAgentTool.NAME }) {
+            tools += SpawnAgentTool(
+                agents = agents,
+                store = store,
+                startRun = spawnStarter ?: ::startSpawnedRunInline,
+            )
+        }
         return PolicyGate.wrap(tools)
+    }
+
+    private suspend fun startSpawnedRunInline(agent: Agent, thread: AgentThread, task: String) {
+        runLocked(
+            threadId = thread.id,
+            prompt = task,
+            attachmentPath = null,
+            attachmentMime = null,
+            saveUserMessage = false,
+            emit = {},
+        )
     }
 
     private fun runInfoFor(
@@ -542,6 +561,7 @@ class TurnChainRunner(
             options = request.options,
             expiresAt = expiresAt,
             now = now,
+            payload = request.payload,
             checkpointPayload = { messageId ->
                 ChainCheckpointCodec.encode(base.copy(watermarkMessageId = messageId))
             },

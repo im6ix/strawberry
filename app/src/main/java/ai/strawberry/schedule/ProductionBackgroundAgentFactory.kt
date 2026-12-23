@@ -312,6 +312,7 @@ class ProductionBackgroundAgentFactory(
             options = request.options,
             expiresAt = now + approvalTtlMillis().coerceAtLeast(0L),
             now = now,
+            payload = request.payload,
             checkpointPayload = { messageId ->
                 ChainCheckpointCodec.encode(checkpoint.copy(watermarkMessageId = messageId))
             },

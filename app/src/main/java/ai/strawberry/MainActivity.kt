@@ -10,6 +10,7 @@ import ai.strawberry.agent.ToolRegistry
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.browse.AndroidWebViewEngine
+import ai.strawberry.browse.AssistGateway
 import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
@@ -56,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -111,6 +113,55 @@ class MainActivity : ComponentActivity() {
         val searcher = DdgSearcher(http)
 
         val defaultModel: () -> String = { AppPrefs.defaultModel(prefs) }
+
+        fun createTurnChain(gateway: AssistGateway): TurnChainRunner {
+            val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
+            return TurnChainRunner(
+                store = store,
+                agents = container.agentStore,
+                client = client,
+                defaultModel = defaultModel,
+                toolFactory = { _, _, cache ->
+                    val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
+                    listOf(
+                        WebSearchTool(searcher),
+                        VisitTool(fetch),
+                        FindOnPageTool(),
+                        InteractTool(engine),
+                    ) + container.foregroundScheduleTools(
+                        onScheduleCreated = { requestNotificationPermissionIfNeeded() },
+                    )
+                },
+                router = GroupRouter(client, defaultModel),
+                clock = container.clock,
+                zone = container.zone,
+                compactionScope = lifecycleScope,
+                approvalStore = container.approvalStore,
+                approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
+                onApprovalCreated = { approval ->
+                    container.approvalManager.onApprovalCreated(approval)
+                },
+                spawnStarter = { _, thread, task ->
+                    container.chatEvents.notifyChanged(thread.id)
+                    lifecycleScope.launch {
+                        try {
+                            createTurnChain(gateway).run(
+                                thread.id,
+                                task,
+                                saveUserMessage = false,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // The helper stays created with its assigned task; a failed first run can be retried.
+                        } finally {
+                            container.chatEvents.notifyChanged(thread.id)
+                        }
+                    }
+                },
+            )
+        }
+
         chatViewModel = ChatViewModel(
             store = store,
             newRunner = { gateway ->
@@ -142,35 +193,7 @@ class MainActivity : ComponentActivity() {
             assist = AssistSessionImpl(engine, coordinator),
             defaultModel = defaultModel,
             agents = container.agentStore,
-            newTurnChain = { gateway ->
-                val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
-                TurnChainRunner(
-                    store = store,
-                    agents = container.agentStore,
-                    client = client,
-                    defaultModel = defaultModel,
-                    toolFactory = { _, _, cache ->
-                        val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
-                        listOf(
-                            WebSearchTool(searcher),
-                            VisitTool(fetch),
-                            FindOnPageTool(),
-                            InteractTool(engine),
-                        ) + container.foregroundScheduleTools(
-                            onScheduleCreated = { requestNotificationPermissionIfNeeded() },
-                        )
-                    },
-                    router = GroupRouter(client, defaultModel),
-                    clock = container.clock,
-                    zone = container.zone,
-                    compactionScope = lifecycleScope,
-                    approvalStore = container.approvalStore,
-                    approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
-                    onApprovalCreated = { approval ->
-                        container.approvalManager.onApprovalCreated(approval)
-                    },
-                )
-            },
+            newTurnChain = { gateway -> createTurnChain(gateway) },
             deriveAgent = { request ->
                 val key = secure.apiKey().orEmpty()
                 val client = if (key.isNotBlank()) {

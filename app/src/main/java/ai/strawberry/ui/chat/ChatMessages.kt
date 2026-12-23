@@ -1,5 +1,6 @@
 package ai.strawberry.ui.chat
 
+import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.StoredMessage
@@ -101,6 +102,9 @@ internal fun ApprovalCard(
     highlighted: Boolean = false,
     onOption: (String) -> Unit,
 ) {
+    val proposal = remember(approval.id, approval.capability, approval.payload) {
+        if (approval.capability == "spawn_agent") SpawnProposal.fromJson(approval.payload) else null
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
@@ -130,6 +134,10 @@ internal fun ApprovalCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (proposal != null) {
+                    Spacer(Modifier.height(10.dp))
+                    SpawnProposalDetails(proposal)
+                }
                 Spacer(Modifier.height(8.dp))
                 when (approval.status) {
                     ApprovalStatus.PENDING -> {
@@ -168,6 +176,57 @@ internal fun ApprovalCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SpawnProposalDetails(proposal: SpawnProposal) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("spawn-proposal"),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = proposal.avatarEmoji,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = proposal.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = proposal.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Private instructions",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = proposal.instructions,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Initial job",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = proposal.task,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 

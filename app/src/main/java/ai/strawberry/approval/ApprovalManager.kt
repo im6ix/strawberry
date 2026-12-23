@@ -4,6 +4,7 @@ import ai.strawberry.agent.ChainCheckpoint
 import ai.strawberry.agent.ChainCheckpointCodec
 import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.LoopResume
+import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.agent.TurnChainResult
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.agent.canResume
@@ -78,15 +79,22 @@ class ApprovalManager(
 
     fun onApprovalCreated(approval: Approval) {
         val agentName = agents.get(approval.requestingAgentId)?.name ?: "An agent"
-        val title = when (approval.kind) {
-            ApprovalKind.ASK_USER -> "$agentName has a question"
-            ApprovalKind.POLICY_GATE -> "$agentName needs permission"
+        val spawn = if (approval.capability == "spawn_agent") {
+            SpawnProposal.fromJson(approval.payload)
+        } else {
+            null
         }
+        val title = when {
+            spawn != null -> "$agentName wants to create ${spawn.name}"
+            approval.kind == ApprovalKind.ASK_USER -> "$agentName has a question"
+            else -> "$agentName needs permission"
+        }
+        val body = spawn?.description?.ifBlank { spawn.task } ?: approval.question
         notifier.notifyApproval(
             threadId = approval.threadId,
             approvalId = approval.id,
             title = title,
-            body = approval.question,
+            body = body,
         )
         chatEvents.notifyChanged(approval.threadId)
     }

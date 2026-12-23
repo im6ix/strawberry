@@ -9,7 +9,18 @@ interface Tool {
     /** Non-null when the runtime must check a per-agent capability grant before executing. */
     val capability: Capability? get() = null
     fun schema(): JSONObject
+
+    /**
+     * Optional custom approval gate for a capability tool. Returning an explicit [ToolGate]
+     * overrides the default capability prompt; returning null uses [PolicyGate.requestFor].
+     */
+    fun approvalGate(args: JSONObject, ctx: RunContext): ToolGate? = null
     suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult
+}
+
+sealed interface ToolGate {
+    data class Approval(val request: ApprovalRequest) : ToolGate
+    data class Invalid(val message: String) : ToolGate
 }
 
 data class ToolResult(val ok: Boolean, val json: JSONObject) {

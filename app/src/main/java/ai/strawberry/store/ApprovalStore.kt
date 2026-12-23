@@ -40,6 +40,7 @@ class ApprovalStore(context: Context) {
         options: List<String>,
         expiresAt: Long,
         now: Long,
+        payload: String? = null,
         checkpointPayload: (messageId: Long) -> String,
     ): Approval {
         val db = helper.writableDatabase
@@ -76,6 +77,7 @@ class ApprovalStore(context: Context) {
                     putNullable("capability", capability)
                     putNullable("tool_name", toolName)
                     putNullable("tool_call_id", toolCallId)
+                    putNullable("payload", payload)
                     put("question", cleanQuestion)
                     put("options", JSONArray(cleanOptions).toString())
                     put("status", ApprovalStatus.PENDING.db())
@@ -504,6 +506,7 @@ class ApprovalStore(context: Context) {
         answeredAt = nullableLong("answered_at"),
         answer = nullableString("answer"),
         messageId = nullableLong("message_id"),
+        payload = nullableString("payload"),
     )
 
     private fun Cursor.toCheckpoint(): StoredCheckpoint = StoredCheckpoint(
@@ -541,7 +544,7 @@ class ApprovalStore(context: Context) {
         val APPROVAL_COLUMNS = arrayOf(
             "id", "thread_id", "requesting_agent_id", "kind", "capability", "tool_name",
             "tool_call_id", "question", "options", "status", "created_at", "expires_at",
-            "answered_at", "answer", "message_id",
+            "answered_at", "answer", "message_id", "payload",
         )
         val CHECKPOINT_COLUMNS = arrayOf(
             "id", "thread_id", "approval_id", "payload", "status", "created_at", "expires_at",

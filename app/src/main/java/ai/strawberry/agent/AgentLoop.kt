@@ -400,26 +400,40 @@ class AgentLoop(
         } else {
             val capability = tool.capability ?: PolicyGate.capabilityForToolName(tool.name)
             val hasAgentContext = ctx.info.agentId != null || ctx.info.agentName.isNotBlank()
-            if (!preApproved && capability != null && hasAgentContext) {
-                val granted = ctx.info.agentId != null && ctx.info.hasGrant(capability)
-                if (!granted) {
-                    throw ApprovalRequiredException(
-                        PolicyGate.requestFor(ctx.info.agentName, capability),
-                    )
+            val gateResult: ToolResult? = if (!preApproved && capability != null && hasAgentContext) {
+                val granted = capability.allowsPersistentGrant &&
+                    ctx.info.agentId != null &&
+                    ctx.info.hasGrant(capability)
+                if (granted) {
+                    null
+                } else {
+                    when (val gate = tool.approvalGate(args, ctx)) {
+                        is ToolGate.Approval -> throw ApprovalRequiredException(gate.request)
+                        is ToolGate.Invalid -> ToolResult.error(gate.message)
+                        null -> throw ApprovalRequiredException(
+                            PolicyGate.requestFor(ctx.info.agentName, capability),
+                        )
+                    }
                 }
+            } else {
+                null
             }
-            try {
-                tool.execute(args, ctx)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TurnChainStopException) {
-                throw e
-            } catch (e: ApprovalRequiredException) {
-                throw e
-            } catch (e: LoopParkSignal) {
-                throw e
-            } catch (e: Exception) {
-                ToolResult.error("${call.name} failed: ${e.message}")
+            if (gateResult != null) {
+                gateResult
+            } else {
+                try {
+                    tool.execute(args, ctx)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TurnChainStopException) {
+                    throw e
+                } catch (e: ApprovalRequiredException) {
+                    throw e
+                } catch (e: LoopParkSignal) {
+                    throw e
+                } catch (e: Exception) {
+                    ToolResult.error("${call.name} failed: ${e.message}")
+                }
             }
         }
         emit(LoopEvent.ToolFinished(result))

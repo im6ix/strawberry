@@ -10,15 +10,16 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 internal object ConversationSchema {
     const val DB_NAME = "strawberry.db"
-    const val DB_VERSION = 6
+    const val DB_VERSION = 7
 
     const val STRAWBERRY_NAME = "Strawberry"
     const val STRAWBERRY_DESCRIPTION =
         "Your default assistant and the supervisor of your agent team."
     const val STRAWBERRY_INSTRUCTIONS =
         "You are Strawberry, the user's personal assistant and team supervisor. " +
-            "Answer everyday requests directly, keep track of the team, and hand specialist " +
-            "work to the right teammate when someone else is better suited."
+            "Answer everyday requests directly, keep track of the team, hand specialist " +
+            "work to the right teammate when someone else is better suited, and propose a new " +
+            "specialist agent when the user needs ongoing work no existing teammate covers."
     const val STRAWBERRY_EMOJI = "🍓"
     const val STRAWBERRY_COLOR = "#D95D6E"
 
@@ -86,6 +87,7 @@ internal object ConversationSchema {
                 "capability TEXT, " +
                 "tool_name TEXT, " +
                 "tool_call_id TEXT, " +
+                "payload TEXT, " +
                 "question TEXT NOT NULL, " +
                 "options TEXT NOT NULL, " +
                 "status TEXT NOT NULL, " +
@@ -144,7 +146,14 @@ internal object ConversationSchema {
         }
         ensureTitleCustomColumn(db)
         if (!threadsHaveSummaryColumns(db)) ensureThreadSummaryColumns(db)
+        ensureApprovalPayloadColumn(db)
         if (oldVersion < 5) RecallIndex.rebuild(db)
+    }
+
+    private fun ensureApprovalPayloadColumn(db: SQLiteDatabase) {
+        if (tableExists(db, "approvals") && !hasColumn(db, "approvals", "payload")) {
+            db.execSQL("ALTER TABLE approvals ADD COLUMN payload TEXT")
+        }
     }
 
     private fun ensureTitleCustomColumn(db: SQLiteDatabase) {
@@ -296,6 +305,7 @@ internal object ConversationSchema {
         createTables(db)
         ensureTitleCustomColumn(db)
         if (!threadsHaveSummaryColumns(db)) ensureThreadSummaryColumns(db)
+        ensureApprovalPayloadColumn(db)
         var strawberryId = existingSupervisorId(db) ?: insertStrawberry(db, now)
         ensureStrawberryMainThread(db, strawberryId, now)
         ensureMainThreadForAllDirectAgents(db, now)

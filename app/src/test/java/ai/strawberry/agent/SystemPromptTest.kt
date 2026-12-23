@@ -1,11 +1,56 @@
 package ai.strawberry.agent
 
+import ai.strawberry.store.Agent
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SystemPromptTest {
+
+    @Test
+    fun `supervisor prompt covers specialist spawning and delegating to existing agents`() {
+        val now = ZonedDateTime.parse("2026-12-23T09:30:00+01:00[Europe/Berlin]")
+        val strawberry = Agent(
+            id = 1,
+            name = "Strawberry",
+            description = "Supervisor.",
+            instructions = "Help the user.",
+            avatarEmoji = "🍓",
+            avatarColor = "#D95D6E",
+            isSupervisor = true,
+        )
+        val calendar = Agent(
+            id = 2,
+            name = "Calendar",
+            description = "Manages events.",
+            instructions = "Track exams.",
+            avatarEmoji = "🗓️",
+            avatarColor = "#4F8A8B",
+        )
+
+        val supervisorPrompt = SystemPrompt.forAgent(strawberry, listOf(calendar), now)
+        assertTrue(supervisorPrompt.contains("supervisor"))
+        assertTrue(supervisorPrompt.contains("Calendar"))
+        assertTrue(supervisorPrompt.contains("spawn_agent"))
+        assertTrue(supervisorPrompt.contains("delegate"))
+        assertTrue(supervisorPrompt.contains("ongoing"))
+        assertTrue(supervisorPrompt.contains("specialist"))
+        assertTrue(supervisorPrompt.contains("Create/Cancel"))
+        assertTrue(supervisorPrompt.contains("created and assigned"))
+
+        val agentPrompt = SystemPrompt.forAgent(calendar, listOf(strawberry), now)
+        assertTrue(agentPrompt.contains("spawn_agent"))
+        assertTrue(agentPrompt.contains("approval"))
+        val backgroundPrompt = SystemPrompt.forAgent(
+            calendar,
+            listOf(strawberry),
+            now,
+            delegationAvailable = false,
+        )
+        assertFalse(backgroundPrompt.contains("spawn_agent"))
+    }
 
     @Test
     fun `prompt is personal assistant with fixed time and human tone guidance`() {
