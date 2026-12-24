@@ -150,11 +150,6 @@ class ApprovalManager(
         }
     }
 
-    /** Cancels notifications and parked schedule runs tied to a thread before its rows go away. */
-    internal fun cancelThreadWork(threadId: Long) {
-        prepareThreadDeleteCleanup(threadId)()
-    }
-
     /** Deletes a thread after cancelling its approvals, notifications, and parked schedule runs. */
     fun deleteThread(threadId: Long) {
         val wiredToStore = chatStore.onBeforeThreadDelete != null
