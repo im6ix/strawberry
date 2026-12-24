@@ -8,18 +8,23 @@ import ai.strawberry.store.AgentStore
 import ai.strawberry.store.AgentThread
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.ThreadKind
+import ai.strawberry.ui.common.AgentVisual
+import ai.strawberry.ui.common.toVisual
 
 internal data class ThreadMeta(
     val agentId: Long? = null,
     val agentName: String = "",
     val agentEmoji: String = "",
     val agentColor: String = "",
+    val agentAvatarPath: String = "",
     val threadTitle: String = "",
     val isGroup: Boolean = false,
     val groupMemberNames: List<String> = emptyList(),
+    val groupMembers: List<AgentVisual> = emptyList(),
     val modelId: String = "",
     val memberModelIds: List<String> = emptyList(),
     val speakerNames: Map<Long, String> = emptyMap(),
+    val speakerVisuals: Map<Long, AgentVisual> = emptyMap(),
 )
 
 /** Resolves a thread's visible label, model selection and speaker directory. */
@@ -31,10 +36,18 @@ internal class ThreadMetadata(
     fun forThread(thread: AgentThread?): ThreadMeta {
         val all = agents?.list().orEmpty()
         val speakerNames = all.associate { it.id to it.name }
-        if (thread == null) return ThreadMeta(modelId = defaultModel(), speakerNames = speakerNames)
+        val speakerVisuals = all.associate { it.id to it.toVisual() }
+        if (thread == null) {
+            return ThreadMeta(
+                modelId = defaultModel(),
+                speakerNames = speakerNames,
+                speakerVisuals = speakerVisuals,
+            )
+        }
         if (thread.kind == ThreadKind.GROUP) {
             val memberIds = store.members(thread.id)
             val members = memberIds.mapNotNull { id -> all.firstOrNull { it.id == id } }
+            val memberVisuals = members.map { it.toVisual() }
             val names = members.map { it.name }.ifEmpty {
                 memberIds.map { "Agent $it" }
             }
@@ -43,9 +56,11 @@ internal class ThreadMetadata(
                 threadTitle = thread.title,
                 isGroup = true,
                 groupMemberNames = names,
+                groupMembers = memberVisuals,
                 modelId = defaultModel(),
                 memberModelIds = memberModels,
                 speakerNames = speakerNames,
+                speakerVisuals = speakerVisuals,
             )
         }
         val owner: Agent? = thread.ownerAgentId?.let { id -> all.firstOrNull { it.id == id } }
@@ -55,10 +70,12 @@ internal class ThreadMetadata(
             agentName = owner?.name.orEmpty(),
             agentEmoji = owner?.avatarEmoji.orEmpty(),
             agentColor = owner?.avatarColor.orEmpty(),
+            agentAvatarPath = owner?.avatarPath.orEmpty(),
             threadTitle = thread.title,
             isGroup = false,
             modelId = owner?.let(::effectiveModel) ?: defaultModel(),
             speakerNames = speakerNames,
+            speakerVisuals = speakerVisuals,
         )
     }
 

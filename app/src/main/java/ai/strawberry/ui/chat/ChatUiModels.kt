@@ -7,6 +7,7 @@ import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Approval
 import ai.strawberry.store.StoredMessage
+import ai.strawberry.ui.common.AgentVisual
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 
@@ -69,9 +70,12 @@ data class ChatUiState(
     val agentName: String = "",
     val agentEmoji: String = "",
     val agentColor: String = "",
+    val agentAvatarPath: String = "",
     val threadTitle: String = "",
     val isGroup: Boolean = false,
     val groupMemberNames: List<String> = emptyList(),
+    val groupMembers: List<AgentVisual> = emptyList(),
     val speakerNames: Map<Long, String> = emptyMap(),
+    val speakerVisuals: Map<Long, AgentVisual> = emptyMap(),
     val pendingNewAgent: Boolean = false,
 )
