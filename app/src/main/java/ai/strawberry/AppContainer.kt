@@ -139,7 +139,6 @@ class AppContainer(
             onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
             memoryStore = memoryStore,
             calendarGateway = calendarGateway,
-            scheduleToolFactory = { foregroundScheduleTools() },
         )
     }
 

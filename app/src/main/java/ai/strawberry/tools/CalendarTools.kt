@@ -75,7 +75,9 @@ class CalendarEventsTool(
     override fun schema(): JSONObject = functionSchema(
         name = name,
         description = "List calendar events in a time range (default: the next 30 days), " +
-            "optionally filtered by calendarId or search text. Requires calendar read permission.",
+            "optionally filtered by calendarId or search text. Returns at most $MAX_EVENT_RESULTS " +
+            "events, including recurring occurrences; narrow the range or query if truncated. " +
+            "Requires calendar read permission.",
         properties = JSONObject()
             .put("calendarId", JSONObject().put("type", "integer"))
             .put("start", JSONObject().put("type", "string").put("description", "ISO-8601 start or epoch millis; defaults to now"))
@@ -92,13 +94,16 @@ class CalendarEventsTool(
             val end = parseOptionalTime(args, "end", zone) ?: (start + DEFAULT_RANGE_MS)
             require(end > start) { "end must be after start" }
             val query = nullableStringArg(args, "query")?.takeIf { it.isNotBlank() }
+            val allEvents = gateway.listEvents(calendarId, start, end, query)
+            val truncated = allEvents.size > MAX_EVENT_RESULTS
             val events = JSONArray()
-            gateway.listEvents(calendarId, start, end, query).forEach { events.put(eventJson(it)) }
+            allEvents.take(MAX_EVENT_RESULTS).forEach { events.put(eventJson(it)) }
             ToolResult(
                 true,
                 JSONObject()
                     .put("events", events)
                     .put("count", events.length())
+                    .put("truncated", truncated)
                     .put("start", Instant.ofEpochMilli(start).toString())
                     .put("end", Instant.ofEpochMilli(end).toString()),
             )
@@ -179,10 +184,8 @@ class CalendarCreateEventTool(
             val result = eventJson(event).apply {
                 put("created", true)
                 put("eventId", eventId)
-                put("requestedCalendarId", requestedCalendar.id)
                 put("calendarId", event.calendarId)
                 put("colorMechanism", plan.mechanism)
-                put("mechanism", plan.mechanism)
                 put("requestedColor", color?.let(CalendarColors::format) ?: JSONObject.NULL)
                 put("colorNote", plan.note ?: JSONObject.NULL)
             }
@@ -258,7 +261,16 @@ class CalendarUpdateEventTool(
             val plan = if (args.has("color")) {
                 resolveColorPlan(gateway, targetCalendar, requestedColor, groupName)
             } else {
-                ColorPlan(existing.eventColor, targetCalendar.id, "event_color", null)
+                ColorPlan(
+                    eventColor = existing.eventColor,
+                    calendarId = targetCalendar.id,
+                    mechanism = if (requestedColor == null && existing.eventColor == null) {
+                        "none"
+                    } else {
+                        "event_color"
+                    },
+                    note = null,
+                )
             }
             val updated = gateway.updateEvent(eventId, plan.calendarId, input, plan.eventColor)
             if (!updated) return ToolResult.error("calendar event could not be updated: $eventId")
@@ -284,10 +296,8 @@ class CalendarUpdateEventTool(
                 put("updated", true)
                 put("eventId", actualEventId)
                 if (actualEventId != eventId) put("previousEventId", eventId)
-                put("requestedCalendarId", targetCalendar.id)
                 put("calendarId", event.calendarId)
                 put("colorMechanism", plan.mechanism)
-                put("mechanism", plan.mechanism)
                 put("requestedColor", requestedColor?.let(CalendarColors::format) ?: JSONObject.NULL)
                 put("colorNote", plan.note ?: JSONObject.NULL)
             }
@@ -510,3 +520,4 @@ private fun eventJson(event: CalendarEvent?): JSONObject {
 }
 
 private const val DEFAULT_RANGE_MS = 30L * 24L * 60L * 60L * 1000L
+private const val MAX_EVENT_RESULTS = 100

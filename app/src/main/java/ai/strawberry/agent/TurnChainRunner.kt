@@ -524,6 +524,9 @@ class TurnChainRunner(
                 agents = agents,
                 store = store,
                 startRun = spawnStarter ?: { _, thread, task ->
+                    if (background != null) {
+                        error("a background run must provide an explicit spawnStarter")
+                    }
                     run(thread.id, task, saveUserMessage = false)
                     Unit
                 },

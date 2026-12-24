@@ -107,6 +107,13 @@ class MainActivity : ComponentActivity() {
         if (continuation != null && continuation.isActive) continuation.resume(result)
     }
 
+    override fun onDestroy() {
+        val continuation = calendarPermissionContinuation
+        calendarPermissionContinuation = null
+        if (continuation != null && continuation.isActive) continuation.resume(emptyMap())
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

@@ -73,69 +73,67 @@ class AndroidCalendarGateway(
     ): List<CalendarEvent> {
         val calendars = listCalendars().associateBy { it.id }
         val projection = arrayOf(
-            CalendarContract.Events._ID,
-            CalendarContract.Events.CALENDAR_ID,
-            CalendarContract.Events.TITLE,
-            CalendarContract.Events.DTSTART,
-            CalendarContract.Events.DTEND,
-            CalendarContract.Events.ALL_DAY,
-            CalendarContract.Events.EVENT_LOCATION,
-            CalendarContract.Events.DESCRIPTION,
-            CalendarContract.Events.EVENT_COLOR,
-            CalendarContract.Events.EVENT_TIMEZONE,
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.EVENT_LOCATION,
+            CalendarContract.Instances.DESCRIPTION,
+            CalendarContract.Instances.EVENT_COLOR,
+            CalendarContract.Instances.EVENT_TIMEZONE,
         )
         val selection = StringBuilder()
         val args = mutableListOf<String>()
         selection.append("${CalendarContract.Events.DELETED} = 0")
-        selection.append(" AND ${CalendarContract.Events.DTSTART} < ?")
-        args += endMillis.toString()
-        selection.append(
-            " AND (${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} > ?)",
-        )
-        args += startMillis.toString()
         if (calendarId != null) {
-            selection.append(" AND ${CalendarContract.Events.CALENDAR_ID} = ?")
+            selection.append(" AND ${CalendarContract.Instances.CALENDAR_ID} = ?")
             args += calendarId.toString()
         }
         val search = query?.trim().orEmpty()
         if (search.isNotEmpty()) {
             selection.append(
-                " AND (${CalendarContract.Events.TITLE} LIKE ?" +
-                    " OR ${CalendarContract.Events.DESCRIPTION} LIKE ?" +
-                    " OR ${CalendarContract.Events.EVENT_LOCATION} LIKE ?)",
+                " AND (${CalendarContract.Instances.TITLE} LIKE ?" +
+                    " OR ${CalendarContract.Instances.DESCRIPTION} LIKE ?" +
+                    " OR ${CalendarContract.Instances.EVENT_LOCATION} LIKE ?)",
             )
             val like = "%$search%"
             args += like
             args += like
             args += like
         }
+        val uri = ContentUris.appendId(
+            ContentUris.appendId(CalendarContract.Instances.CONTENT_URI.buildUpon(), startMillis),
+            endMillis,
+        ).build()
         val out = mutableListOf<CalendarEvent>()
         resolver.query(
-            CalendarContract.Events.CONTENT_URI,
+            uri,
             projection,
             selection.toString(),
             args.toTypedArray(),
-            "${CalendarContract.Events.DTSTART} ASC",
+            "${CalendarContract.Instances.BEGIN} ASC",
         )?.use { cursor ->
             while (cursor.moveToNext()) {
-                val start = cursor.getLongOrZero(CalendarContract.Events.DTSTART)
-                val rawEnd = cursor.getLongOrNull(CalendarContract.Events.DTEND)
+                val start = cursor.getLongOrZero(CalendarContract.Instances.BEGIN)
+                val rawEnd = cursor.getLongOrNull(CalendarContract.Instances.END)
                 val end = rawEnd?.takeIf { it > start } ?: (start + DEFAULT_EVENT_DURATION_MS)
-                val calId = cursor.getLongOrZero(CalendarContract.Events.CALENDAR_ID)
+                val calId = cursor.getLongOrZero(CalendarContract.Instances.CALENDAR_ID)
                 val calendar = calendars[calId]
                 out += CalendarEvent(
-                    id = cursor.getLongOrZero(CalendarContract.Events._ID),
+                    id = cursor.getLongOrZero(CalendarContract.Instances.EVENT_ID),
                     calendarId = calId,
                     calendarName = calendar?.displayName,
-                    title = cursor.getStringOrEmpty(CalendarContract.Events.TITLE),
+                    title = cursor.getStringOrEmpty(CalendarContract.Instances.TITLE),
                     startMillis = start,
                     endMillis = end,
-                    allDay = cursor.getIntOrZero(CalendarContract.Events.ALL_DAY) != 0,
-                    location = cursor.getStringOrNull(CalendarContract.Events.EVENT_LOCATION),
-                    description = cursor.getStringOrNull(CalendarContract.Events.DESCRIPTION),
-                    eventColor = cursor.getIntOrNull(CalendarContract.Events.EVENT_COLOR),
+                    allDay = cursor.getIntOrZero(CalendarContract.Instances.ALL_DAY) != 0,
+                    location = cursor.getStringOrNull(CalendarContract.Instances.EVENT_LOCATION),
+                    description = cursor.getStringOrNull(CalendarContract.Instances.DESCRIPTION),
+                    eventColor = cursor.getIntOrNull(CalendarContract.Instances.EVENT_COLOR),
                     calendarColor = calendar?.color,
-                    timeZone = cursor.getStringOrNull(CalendarContract.Events.EVENT_TIMEZONE),
+                    timeZone = cursor.getStringOrNull(CalendarContract.Instances.EVENT_TIMEZONE),
                 )
             }
         }
@@ -221,9 +219,9 @@ class AndroidCalendarGateway(
     }
 
     override fun supportsEventColors(): Boolean {
-        eventColorSupport?.let { return it }
+        if (eventColorSupport == true) return true
         val result = runCatching { probeEventColors() }.getOrDefault(false)
-        eventColorSupport = result
+        if (result) eventColorSupport = true
         return result
     }
 
@@ -297,8 +295,11 @@ class AndroidCalendarGateway(
 
     /** Inserts a throwaway event, checks whether EVENT_COLOR survives, and always removes it. */
     private fun probeEventColors(): Boolean {
-        val calendar = listCalendars().firstOrNull { it.writable && it.visible }
-            ?: listCalendars().firstOrNull { it.writable }
+        val writable = listCalendars().filter { it.writable }
+        val calendar = writable.firstOrNull { it.isStrawberryOwned() && it.visible }
+            ?: writable.firstOrNull { it.isStrawberryOwned() }
+            ?: writable.firstOrNull { it.visible }
+            ?: writable.firstOrNull()
             ?: return false
         val now = System.currentTimeMillis()
         val probeColor = 0xFF3366CC.toInt()
@@ -335,6 +336,9 @@ class AndroidCalendarGateway(
             }
         }
     }
+
+    private fun CalendarInfo.isStrawberryOwned(): Boolean =
+        accountName == LOCAL_ACCOUNT_NAME && accountType == LOCAL_ACCOUNT_TYPE
 
     private fun queryEventColor(eventId: Long): Int? {
         return resolver.query(

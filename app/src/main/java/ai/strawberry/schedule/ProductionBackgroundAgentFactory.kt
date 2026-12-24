@@ -72,7 +72,6 @@ class ProductionBackgroundAgentFactory(
     private val onApprovalCreated: ((Approval) -> Unit)? = null,
     memoryStore: MemoryStore? = null,
     calendarGateway: CalendarGateway? = null,
-    private val scheduleToolFactory: (() -> List<Tool>)? = null,
 ) : BackgroundAgentFactory {
 
     private val appContext = context.applicationContext
@@ -264,7 +263,6 @@ class ProductionBackgroundAgentFactory(
             add(InteractTool(engine))
             add(ScheduleRecordObservationTool(scheduleStore, clock))
             addAll(calendarTools(resolvedCalendarGateway, clock, zone))
-            scheduleToolFactory?.invoke()?.let { addAll(it) }
         }
     }
 

@@ -41,138 +41,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-class FakeCalendarGateway(
-    var supportsColors: Boolean = true,
-) : CalendarGateway {
-
-    val calendars = mutableListOf(
-        CalendarInfo(
-            id = 1L,
-            displayName = "Personal",
-            accountName = "me@example.com",
-            accountType = "com.google",
-            ownerAccount = "me@example.com",
-            color = CalendarColors.parse("blue"),
-            accessLevel = 700,
-            visible = true,
-            writable = true,
-        ),
-    )
-    val events = linkedMapOf<Long, CalendarEvent>()
-    var nextEventId = 100L
-    var nextCalendarId = 200L
-    var honorsCalendarMoves = true
-    var readGranted = true
-    var writeGranted = true
-    var grantOnRequest = false
-    val requests = mutableListOf<Pair<Boolean, Boolean>>()
-    val colorGroupCalls = mutableListOf<Pair<String, Int>>()
-
-    override fun hasReadPermission(): Boolean = readGranted
-    override fun hasWritePermission(): Boolean = writeGranted
-    override suspend fun requestPermissions(read: Boolean, write: Boolean): Boolean {
-        requests += read to write
-        if (grantOnRequest) {
-            if (read) readGranted = true
-            if (write) writeGranted = true
-        }
-        return (!read || readGranted) && (!write || writeGranted)
-    }
-
-    override fun listCalendars(): List<CalendarInfo> = calendars.toList()
-
-    override fun listEvents(
-        calendarId: Long?,
-        startMillis: Long,
-        endMillis: Long,
-        query: String?,
-    ): List<CalendarEvent> = events.values.filter { event ->
-        (calendarId == null || event.calendarId == calendarId) &&
-            event.startMillis < endMillis && event.endMillis > startMillis &&
-            (query.isNullOrBlank() || listOfNotNull(event.title, event.location, event.description)
-                .any { it.contains(query, ignoreCase = true) })
-    }
-
-    override fun getEvent(eventId: Long): CalendarEvent? = events[eventId]
-
-    override fun insertEvent(calendarId: Long, input: CalendarEventInput, eventColor: Int?): Long {
-        val id = nextEventId++
-        val calendar = calendars.firstOrNull { it.id == calendarId }
-        events[id] = CalendarEvent(
-            id = id,
-            calendarId = calendarId,
-            calendarName = calendar?.displayName,
-            title = input.title,
-            startMillis = input.startMillis,
-            endMillis = input.endMillis,
-            allDay = input.allDay,
-            location = input.location,
-            description = input.description,
-            eventColor = if (supportsColors) eventColor else null,
-            calendarColor = calendar?.color,
-            timeZone = input.timeZone,
-        )
-        return id
-    }
-
-    override fun updateEvent(
-        eventId: Long,
-        calendarId: Long,
-        input: CalendarEventInput,
-        eventColor: Int?,
-    ): Boolean {
-        val existing = events[eventId] ?: return false
-        val effectiveCalendarId = if (honorsCalendarMoves) calendarId else existing.calendarId
-        val calendar = calendars.firstOrNull { it.id == effectiveCalendarId }
-        events[eventId] = existing.copy(
-            calendarId = effectiveCalendarId,
-            calendarName = calendar?.displayName,
-            title = input.title,
-            startMillis = input.startMillis,
-            endMillis = input.endMillis,
-            allDay = input.allDay,
-            location = input.location,
-            description = input.description,
-            eventColor = if (supportsColors) eventColor else null,
-            calendarColor = calendar?.color,
-            timeZone = input.timeZone,
-        )
-        return true
-    }
-
-    override fun deleteEvent(eventId: Long): Boolean = events.remove(eventId) != null
-
-    override fun supportsEventColors(): Boolean = supportsColors
-
-    override fun findOrCreateColorGroupCalendar(name: String, color: Int): Long {
-        colorGroupCalls += name to color
-        val existing = calendars.firstOrNull {
-            it.writable &&
-                it.accountName == "Strawberry" &&
-                it.accountType == "LOCAL" &&
-                it.displayName.equals(name, ignoreCase = true)
-        }
-        if (existing != null) {
-            val index = calendars.indexOf(existing)
-            calendars[index] = existing.copy(color = color)
-            return existing.id
-        }
-        val id = nextCalendarId++
-        calendars += CalendarInfo(
-            id = id,
-            displayName = name,
-            accountName = "Strawberry",
-            accountType = "LOCAL",
-            ownerAccount = "Strawberry",
-            color = color,
-            accessLevel = 700,
-            visible = true,
-            writable = true,
-        )
-        return id
-    }
-}
-
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CalendarToolsTest {
@@ -403,6 +271,56 @@ class CalendarToolsTest {
         assertEquals("Strawberry", group.accountName)
         assertEquals(CalendarColors.parse("red"), group.color)
         assertEquals(group.id, fake.events.values.single().calendarId)
+    }
+
+    @Test
+    fun `update event without color reports no color mechanism when event is uncolored`() {
+        val fake = FakeCalendarGateway(supportsColors = true)
+        val eventId = fake.insertEvent(
+            1L,
+            CalendarEventInput(
+                title = "Quiz",
+                startMillis = fixedInstant.toEpochMilli(),
+                endMillis = fixedInstant.toEpochMilli() + 3_600_000L,
+            ),
+            null,
+        )
+
+        val result = call(
+            CalendarUpdateEventTool(fake, clock, utc),
+            JSONObject().put("eventId", eventId).put("title", "Pop quiz"),
+        )
+
+        assertFalse(result.has("error"))
+        assertTrue(result.getBoolean("updated"))
+        assertEquals("none", result.getString("colorMechanism"))
+        assertFalse(result.has("mechanism"))
+        assertFalse(result.has("requestedCalendarId"))
+    }
+
+    @Test
+    fun `events list caps results and flags truncation`() {
+        val fake = FakeCalendarGateway(supportsColors = true)
+        val start = fixedInstant.plusSeconds(3600).toEpochMilli()
+        repeat(150) { index ->
+            val eventStart = start + index * 3600_000L
+            fake.insertEvent(
+                1L,
+                CalendarEventInput(
+                    title = "Event $index",
+                    startMillis = eventStart,
+                    endMillis = eventStart + 1800_000L,
+                ),
+                eventColor = null,
+            )
+        }
+
+        val listed = call(CalendarEventsTool(fake, clock, utc), JSONObject())
+
+        assertFalse(listed.has("error"))
+        assertEquals(100, listed.getInt("count"))
+        assertEquals(100, listed.getJSONArray("events").length())
+        assertTrue(listed.getBoolean("truncated"))
     }
 
     @Test
