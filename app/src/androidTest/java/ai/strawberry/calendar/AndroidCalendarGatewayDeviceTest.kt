@@ -6,12 +6,11 @@ import ai.strawberry.tools.CalendarCreateEventTool
 import ai.strawberry.tools.CalendarUpdateEventTool
 import android.Manifest
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
 import android.provider.CalendarContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -29,7 +28,7 @@ class AndroidCalendarGatewayDeviceTest {
 
     private lateinit var context: Context
     private lateinit var gateway: AndroidCalendarGateway
-    private val createdCalendarIds = mutableListOf<Long>()
+    private val createdCalendars = mutableListOf<CreatedCalendar>()
     private val createdEventIds = mutableListOf<Long>()
     private val runContext = RunContext(PageCache(), {})
 
@@ -53,15 +52,15 @@ class AndroidCalendarGatewayDeviceTest {
         createdEventIds.forEach { eventId ->
             runCatching { gateway.deleteEvent(eventId) }
         }
-        val calendarsUri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
-            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, "Strawberry")
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, "LOCAL")
-            .build()
-        createdCalendarIds.forEach { calendarId ->
+        createdCalendars.forEach { calendar ->
             runCatching {
+                val calendarsUri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+                    .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                    .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, calendar.accountName)
+                    .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, calendar.accountType)
+                    .build()
                 context.contentResolver.delete(
-                    ContentUris.withAppendedId(calendarsUri, calendarId),
+                    ContentUris.withAppendedId(calendarsUri, calendar.id),
                     null,
                     null,
                 )
@@ -146,7 +145,7 @@ class AndroidCalendarGatewayDeviceTest {
         assertTrue(createResult.json.toString(), createResult.ok)
         assertEquals("color_group_calendar", createResult.json.getString("colorMechanism"))
         val exams = gateway.listCalendars().single { it.displayName == examsName }
-        createdCalendarIds += exams.id
+        addCreatedCalendar(exams.id)
         assertEquals(exams.id, createResult.json.getLong("calendarId"))
         assertEquals("#D32F2F", createResult.json.getString("calendarColor"))
         val eventId = createResult.json.getLong("eventId")
@@ -168,7 +167,7 @@ class AndroidCalendarGatewayDeviceTest {
         assertTrue(moveResult.json.toString(), moveResult.ok)
         assertEquals("color_group_calendar", moveResult.json.getString("colorMechanism"))
         val quizzes = gateway.listCalendars().single { it.displayName == quizzesName }
-        createdCalendarIds += quizzes.id
+        addCreatedCalendar(quizzes.id)
         val movedId = moveResult.json.getLong("eventId")
         createdEventIds += movedId
         assertNotEquals(eventId, movedId)
@@ -182,13 +181,76 @@ class AndroidCalendarGatewayDeviceTest {
         assertEquals(CalendarColors.parse("green"), quizzes.color)
     }
 
+    @Test
+    fun colorGroupLookupNeverRepaintsForeignKeyCalendar() {
+        val name = "Strawberry Exams ${uniqueSuffix()}"
+        val green = requireNotNull(CalendarColors.parse("green"))
+        val red = requireNotNull(CalendarColors.parse("red"))
+        val foreignId = insertForeignCalendar(name, green, "me@example.com", "com.google")
+
+        val createdId = gateway.findOrCreateColorGroupCalendar(name, red)
+        addCreatedCalendar(createdId)
+
+        assertNotEquals(foreignId, createdId)
+        val foreign = gateway.listCalendars().single { it.id == foreignId }
+        assertEquals(green, foreign.color)
+        val created = gateway.listCalendars().single { it.id == createdId }
+        assertEquals(name, created.displayName)
+        assertEquals(red, created.color)
+        assertEquals("Strawberry", created.accountName)
+
+        val blue = requireNotNull(CalendarColors.parse("blue"))
+        val reusedId = gateway.findOrCreateColorGroupCalendar(name, blue)
+        assertEquals(createdId, reusedId)
+        assertEquals(blue, gateway.listCalendars().single { it.id == createdId }.color)
+        assertEquals(green, gateway.listCalendars().single { it.id == foreignId }.color)
+    }
+
     private fun createCalendar(name: String, color: Int): Long {
         val id = gateway.findOrCreateColorGroupCalendar(name, color)
-        createdCalendarIds += id
+        addCreatedCalendar(id)
         return id
     }
 
+    private fun insertForeignCalendar(
+        name: String,
+        color: Int,
+        accountName: String,
+        accountType: String,
+    ): Long {
+        val values = ContentValues().apply {
+            put(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+            put(CalendarContract.Calendars.ACCOUNT_TYPE, accountType)
+            put(CalendarContract.Calendars.NAME, name)
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, name)
+            put(CalendarContract.Calendars.CALENDAR_COLOR, color)
+            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+            put(CalendarContract.Calendars.OWNER_ACCOUNT, accountName)
+            put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, "UTC")
+            put(CalendarContract.Calendars.VISIBLE, 1)
+            put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+        }
+        val uri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, accountType)
+            .build()
+        val id = ContentUris.parseId(requireNotNull(context.contentResolver.insert(uri, values)))
+        createdCalendars += CreatedCalendar(id, accountName, accountType)
+        return id
+    }
+
+    private fun addCreatedCalendar(id: Long) {
+        createdCalendars += CreatedCalendar(id, "Strawberry", "LOCAL")
+    }
+
     private fun uniqueSuffix(): Long = System.nanoTime()
+
+    private data class CreatedCalendar(
+        val id: Long,
+        val accountName: String,
+        val accountType: String,
+    )
 
     /**
      * Simulates a provider that ignores per-event colors and calendar_id changes during update,

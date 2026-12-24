@@ -50,6 +50,7 @@ class FakeCalendarGateway(
             id = 1L,
             displayName = "Personal",
             accountName = "me@example.com",
+            accountType = "com.google",
             ownerAccount = "me@example.com",
             color = CalendarColors.parse("blue"),
             accessLevel = 700,
@@ -146,7 +147,10 @@ class FakeCalendarGateway(
     override fun findOrCreateColorGroupCalendar(name: String, color: Int): Long {
         colorGroupCalls += name to color
         val existing = calendars.firstOrNull {
-            it.writable && it.displayName.equals(name, ignoreCase = true)
+            it.writable &&
+                it.accountName == "Strawberry" &&
+                it.accountType == "LOCAL" &&
+                it.displayName.equals(name, ignoreCase = true)
         }
         if (existing != null) {
             val index = calendars.indexOf(existing)
@@ -158,6 +162,7 @@ class FakeCalendarGateway(
             id = id,
             displayName = name,
             accountName = "Strawberry",
+            accountType = "LOCAL",
             ownerAccount = "Strawberry",
             color = color,
             accessLevel = 700,
@@ -360,6 +365,44 @@ class CalendarToolsTest {
         assertEquals("Pop quiz", saved.title)
         assertEquals(group.id, saved.calendarId)
         assertEquals(CalendarColors.parse("green"), fake.calendars.single { it.id == group.id }.color)
+    }
+
+    @Test
+    fun `color group fallback does not repaint an existing calendar from another account`() {
+        val fake = FakeCalendarGateway(supportsColors = false)
+        val foreignColor = requireNotNull(CalendarColors.parse("green"))
+        fake.calendars += CalendarInfo(
+            id = 50L,
+            displayName = "Exams",
+            accountName = "me@example.com",
+            accountType = "com.google",
+            ownerAccount = "me@example.com",
+            color = foreignColor,
+            accessLevel = 700,
+            visible = true,
+            writable = true,
+        )
+        val args = JSONObject()
+            .put("title", "Math exam")
+            .put("start", "2026-12-24T09:00:00Z")
+            .put("end", "2026-12-24T11:00:00Z")
+            .put("calendarId", 1L)
+            .put("color", "red")
+            .put("colorGroup", "Exams")
+
+        val result = call(CalendarCreateEventTool(fake, clock, utc), args)
+
+        assertFalse(result.has("error"))
+        assertEquals("color_group_calendar", result.getString("colorMechanism"))
+        val groupId = result.getLong("calendarId")
+        assertTrue(groupId != 50L)
+        val foreign = fake.calendars.single { it.id == 50L }
+        assertEquals(foreignColor, foreign.color)
+        val group = fake.calendars.single { it.id == groupId }
+        assertEquals("Exams", group.displayName)
+        assertEquals("Strawberry", group.accountName)
+        assertEquals(CalendarColors.parse("red"), group.color)
+        assertEquals(group.id, fake.events.values.single().calendarId)
     }
 
     @Test

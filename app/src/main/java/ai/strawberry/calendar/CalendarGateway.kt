@@ -47,6 +47,7 @@ data class CalendarInfo(
     val id: Long,
     val displayName: String,
     val accountName: String?,
+    val accountType: String?,
     val ownerAccount: String?,
     val color: Int?,
     val accessLevel: Int,

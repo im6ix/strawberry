@@ -32,6 +32,7 @@ class AndroidCalendarGateway(
             CalendarContract.Calendars._ID,
             CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
             CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.ACCOUNT_TYPE,
             CalendarContract.Calendars.OWNER_ACCOUNT,
             CalendarContract.Calendars.CALENDAR_COLOR,
             CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
@@ -52,6 +53,7 @@ class AndroidCalendarGateway(
                     id = cursor.getLongOrZero(CalendarContract.Calendars._ID),
                     displayName = cursor.getStringOrEmpty(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME),
                     accountName = cursor.getStringOrNull(CalendarContract.Calendars.ACCOUNT_NAME),
+                    accountType = cursor.getStringOrNull(CalendarContract.Calendars.ACCOUNT_TYPE),
                     ownerAccount = cursor.getStringOrNull(CalendarContract.Calendars.OWNER_ACCOUNT),
                     color = color,
                     accessLevel = access,
@@ -228,7 +230,10 @@ class AndroidCalendarGateway(
     override fun findOrCreateColorGroupCalendar(name: String, color: Int): Long {
         val cleanName = name.trim().ifBlank { "Strawberry ${CalendarColors.label(color)}" }
         val existing = listCalendars().firstOrNull {
-            it.writable && it.displayName.equals(cleanName, ignoreCase = true)
+            it.writable &&
+                it.accountName == LOCAL_ACCOUNT_NAME &&
+                it.accountType == LOCAL_ACCOUNT_TYPE &&
+                it.displayName.equals(cleanName, ignoreCase = true)
         }
         if (existing != null) {
             if (existing.color == color) return existing.id
