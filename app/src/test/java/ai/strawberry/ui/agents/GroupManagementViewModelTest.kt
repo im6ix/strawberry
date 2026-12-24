@@ -98,7 +98,6 @@ class GroupManagementViewModelTest {
         val vm = GroupManagementViewModel(main.id, store, agents, scope)
 
         assertTrue(vm.state.value.missing)
-        assertEquals(ThreadKind.GROUP, ThreadKind.GROUP)
         assertFalse(vm.addMember(calendar.id))
         assertFalse(vm.removeMember(calendar.id))
     }

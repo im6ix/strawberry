@@ -1,9 +1,27 @@
 package ai.strawberry.ui.chat
 
+import ai.strawberry.agent.DerivedAgent
+import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.ScriptedModel
+import ai.strawberry.agent.Tool
+import ai.strawberry.agent.ToolResult
+import ai.strawberry.agent.TurnChainRunner
+import ai.strawberry.approval.ApprovalManager
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
+import ai.strawberry.net.ChatModel
+import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ChatResult
+import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.StreamEvent
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
 import java.io.IOException
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import org.json.JSONObject
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
@@ -22,10 +40,82 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.robolectric.RuntimeEnvironment
 
+internal val TEST_CHAT_CLOCK: Clock =
+    Clock.fixed(Instant.parse("2026-12-23T09:30:00Z"), ZoneOffset.UTC)
+
+internal fun testTurnChainViewModel(
+    store: ChatStore,
+    agents: AgentStore,
+    assist: AssistSession,
+    scope: CoroutineScope,
+    model: ChatModel = ScriptedModel(),
+    defaultModel: () -> String = { ModelCatalog.defaultId },
+    deriveAgent: (suspend (String) -> DerivedAgent)? = null,
+    approvalStore: ApprovalStore? = null,
+    approvalManager: ApprovalManager? = null,
+    toolFactory: (AssistGateway, PageCache) -> List<Tool> = { _, _ -> emptyList() },
+): ChatViewModel = ChatViewModel(
+    store = store,
+    assist = assist,
+    scope = scope,
+    defaultModel = defaultModel,
+    agents = agents,
+    newTurnChain = { gateway ->
+        TurnChainRunner(
+            store = store,
+            agents = agents,
+            client = model,
+            defaultModel = defaultModel,
+            toolFactory = { _, _, cache -> toolFactory(gateway, cache) },
+            clock = TEST_CHAT_CLOCK,
+            zone = ZoneOffset.UTC,
+            approvalStore = approvalStore,
+            onApprovalCreated = approvalManager?.let { manager ->
+                { approval -> manager.onApprovalCreated(approval) }
+            },
+        )
+    },
+    deriveAgent = deriveAgent,
+    approvalStore = approvalStore,
+    approvalManager = approvalManager,
+)
+
+internal class LambdaChatModel(
+    private val handler: suspend (ChatRequest, (StreamEvent) -> Unit) -> ChatResult,
+) : ChatModel {
+    val requests = mutableListOf<ChatRequest>()
+
+    override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+        requests += req
+        return handler(req, onEvent)
+    }
+}
+
+internal class TestTool(
+    override val name: String,
+    private val handler: suspend (JSONObject, ai.strawberry.agent.RunContext) -> ToolResult,
+) : Tool {
+    override fun schema(): JSONObject = JSONObject()
+        .put("type", "function")
+        .put(
+            "function",
+            JSONObject()
+                .put("name", name)
+                .put("description", "Test tool")
+                .put("parameters", JSONObject().put("type", "object")),
+        )
+
+    override suspend fun execute(
+        args: JSONObject,
+        ctx: ai.strawberry.agent.RunContext,
+    ): ToolResult = handler(args, ctx)
+}
+
 abstract class ChatViewModelTestBase {
 
     protected val url = "https://example.com/cf"
     protected val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    protected val app get() = RuntimeEnvironment.getApplication()
 
     @After
     fun tearDown() {
@@ -34,19 +124,23 @@ abstract class ChatViewModelTestBase {
 
     protected fun viewModel(
         assist: AssistSession = FakeAssist(),
-        store: ChatStore = ChatStore(RuntimeEnvironment.getApplication()),
-        defaultModel: () -> String = { ai.strawberry.net.ModelCatalog.defaultId },
-        runner: (AssistGateway) -> AgentRunner,
-    ): ChatViewModel = ChatViewModel(
+        store: ChatStore = ChatStore(app),
+        agents: AgentStore = AgentStore(app),
+        defaultModel: () -> String = { ModelCatalog.defaultId },
+        model: ChatModel = ScriptedModel(),
+        toolFactory: (AssistGateway, PageCache) -> List<Tool> = { _, _ -> emptyList() },
+    ): ChatViewModel = testTurnChainViewModel(
         store = store,
-        newRunner = runner,
+        agents = agents,
         assist = assist,
         scope = scope,
+        model = model,
         defaultModel = defaultModel,
+        toolFactory = toolFactory,
     )
 
     protected fun strawberryId(): Long =
-        ChatStore(RuntimeEnvironment.getApplication()).strawberryAgentId()
+        ChatStore(app).strawberryAgentId()
 
     protected fun ChatViewModel.await(predicate: (ChatUiState) -> Boolean): ChatUiState =
         runBlocking { withTimeout(5_000) { state.first(predicate) } }

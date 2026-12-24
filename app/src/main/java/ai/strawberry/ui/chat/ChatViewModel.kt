@@ -3,19 +3,16 @@ package ai.strawberry.ui.chat
 import ai.strawberry.agent.AgentDeriver
 import ai.strawberry.agent.DerivedAgent
 import ai.strawberry.agent.LoopEvent
-import ai.strawberry.agent.TranscriptRenderer
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.approval.ApprovalManager
 import ai.strawberry.approval.ApprovalResult
 import ai.strawberry.browse.AssistGateway
-import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
-import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
 import android.os.SystemClock
@@ -35,15 +32,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Owns at most one agent run. [newRunner] is called once per [send]; it must build a fresh
- * AgentLoop with a fresh PageCache (cache is per-run state, never session state).
+ * Owns at most one agent run. [newTurnChain] is called once per [send]; it must build a fresh
+ * [TurnChainRunner] (the per-run cache is never session state).
  *
- * When [agents] and [newTurnChain] are supplied, sends run through the multi-agent
- * [TurnChainRunner]; otherwise the original single-run path is preserved for lightweight hosts.
+ * Sends require [agents] and [newTurnChain]; lightweight read-only hosts may omit them.
  */
 class ChatViewModel(
     private val store: ChatStore,
-    private val newRunner: ((AssistGateway) -> AgentRunner)? = null,
     private val assist: AssistSession,
     private val scope: CoroutineScope = MainScope(),
     private val defaultModel: () -> String = { ModelCatalog.defaultId },
@@ -442,126 +437,8 @@ class ChatViewModel(
 
     fun send(prompt: String, attachments: List<StoredAttachment> = emptyList()): Boolean {
         if (hasActiveRun()) return false
-        if (agents != null && newTurnChain != null) {
-            sendThroughTurnChain(prompt, attachments)
-            return true
-        }
-        val runner = newRunner ?: return false
-        val chat = chatId?.takeIf { store.chatExists(it) } ?: store.newChat().also { chatId = it }
-        val history = store.messages(chat)
-            .filter { it.role == "user" || it.role == "assistant" }
-            .map {
-                ChatMessage(
-                    role = it.role,
-                    content = TranscriptRenderer.contentWithImagePlaceholder(it),
-                )
-            }
-        val first = attachments.firstOrNull()
-        val saved = StoredMessage("user", prompt, first?.path, first?.mime)
-        store.saveMessage(chat, saved.role, saved.content, saved.attachmentPath, saved.attachmentMime)
-        val turn = ChatMessage(
-            role = "user",
-            content = prompt,
-            images = attachments.mapNotNull { ImageStore.base64(it.path) },
-        )
-        val model = _state.value.modelId
-        val generation = ++runGeneration
-        val startedAt = SystemClock.elapsedRealtime()
-        foregroundRunStartedAt = startedAt
-        _state.update {
-            it.copy(
-                chatId = chat,
-                isRunning = true,
-                answer = "",
-                feed = emptyList(),
-                interactUrl = null,
-                runStartedAt = startedAt,
-                transcript = it.transcript + saved,
-            )
-        }
-
-        job = scope.launch {
-            val self = currentCoroutineContext()[Job]
-            var lastTool = "tool"
-            var completed = false
-            try {
-                val answer = runner(assist).run(model, turn, history) { event ->
-                    if (isActive && generation == runGeneration && chatId == chat) {
-                        if (event is LoopEvent.ToolStarted) lastTool = event.name
-                        _state.update { it.withEvent(event, lastTool) }
-                    }
-                }
-                completed = true
-                if (generation == runGeneration) {
-                    val sender = store.threadOwnerAgentId(chat)
-                        ?: runCatching { store.strawberryAgentId() }.getOrNull()
-                    store.saveAgentMessage(chat, sender, "assistant", answer)
-                    if (job === self) job = null
-                    val hasPending = pendingContinuations.isNotEmpty()
-                    if (!hasPending) foregroundRunStartedAt = 0L
-                    _state.update {
-                        val running = runningForCurrentChat(hasPending)
-                        val startedAt = startedAtForCurrentChat(it, hasPending)
-                        if (chatId == chat) {
-                            it.copy(
-                                isRunning = running,
-                                runStartedAt = startedAt,
-                                answer = answer,
-                                transcript = it.transcript + StoredMessage(
-                                    role = "assistant",
-                                    content = answer,
-                                    senderAgentId = sender,
-                                ),
-                            )
-                        } else {
-                            it.copy(
-                                isRunning = running,
-                                runStartedAt = startedAt,
-                            )
-                        }
-                    }
-                    if (hasPending) promoteNextContinuation()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                completed = true
-                if (generation == runGeneration) {
-                    if (job === self) job = null
-                    val hasPending = pendingContinuations.isNotEmpty()
-                    if (!hasPending) foregroundRunStartedAt = 0L
-                    _state.update {
-                        it.copy(
-                            isRunning = runningForCurrentChat(hasPending),
-                            runStartedAt = startedAtForCurrentChat(it, hasPending),
-                            feed = if (chatId == chat) {
-                                it.feed + FeedItem.Failed(e.message ?: "run failed")
-                            } else {
-                                it.feed
-                            },
-                        )
-                    }
-                    if (hasPending) promoteNextContinuation()
-                }
-            } finally {
-                if (!completed && generation == runGeneration && _state.value.isRunning) {
-                    if (job === self) job = null
-                    val hasPending = pendingContinuations.isNotEmpty()
-                    if (!hasPending) foregroundRunStartedAt = 0L
-                    _state.update {
-                        it.copy(
-                            isRunning = runningForCurrentChat(hasPending),
-                            runStartedAt = startedAtForCurrentChat(it, hasPending),
-                            feed = if (chatId == chat) it.feed + FeedItem.Aborted else it.feed,
-                        )
-                    }
-                    if (hasPending) promoteNextContinuation()
-                } else if (job === self) {
-                    job = null
-                    if (pendingContinuations.isEmpty()) foregroundRunStartedAt = 0L
-                }
-            }
-        }
+        if (agents == null || newTurnChain == null) return false
+        sendThroughTurnChain(prompt, attachments)
         return true
     }
 

@@ -119,7 +119,6 @@ class SpawnApprovalUiTest {
         )
         vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "model-a" },

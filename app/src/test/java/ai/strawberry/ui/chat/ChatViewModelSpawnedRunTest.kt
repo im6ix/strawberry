@@ -73,7 +73,6 @@ class ChatViewModelSpawnedRunTest {
 
     private fun viewModel(model: ChatModel): ChatViewModel = ChatViewModel(
         store = store,
-        newRunner = { throw AssertionError("legacy runner must not be used") },
         assist = NoAssist(),
         scope = scope,
         defaultModel = { "model-a" },
@@ -248,7 +247,6 @@ class ChatViewModelSpawnedRunTest {
         }
         vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "model-a" },

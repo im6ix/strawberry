@@ -1,25 +1,13 @@
 package ai.strawberry.ui.chat
 
-import ai.strawberry.agent.LoopEvent
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
-import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Approval
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.ui.common.AgentVisual
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
-
-/** One agent-loop invocation. The factory is called per send, so every run gets a fresh loop + cache. */
-fun interface AgentRunner {
-    suspend fun run(
-        model: String,
-        turn: ChatMessage,
-        history: List<ChatMessage>,
-        emit: (LoopEvent) -> Unit,
-    ): String
-}
 
 /** The ViewModel's window onto AssistCoordinator (T10); T12 adapts the real coordinator. */
 interface AssistSession : AssistGateway {

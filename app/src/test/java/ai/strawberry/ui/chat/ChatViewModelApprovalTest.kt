@@ -153,7 +153,6 @@ class ChatViewModelApprovalTest {
         )
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "model-a" },
@@ -347,7 +346,6 @@ class ChatViewModelApprovalTest {
         )
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "model-a" },
@@ -422,7 +420,6 @@ class ChatViewModelApprovalTest {
         )
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "model-a" },

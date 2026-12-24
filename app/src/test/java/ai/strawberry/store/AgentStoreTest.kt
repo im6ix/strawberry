@@ -188,6 +188,9 @@ class AgentStoreTest {
         assertEquals("Semester", group.title)
         assertNull(group.ownerAgentId)
         assertEquals(listOf(a.id, b.id), threads.members(group.id))
+        val groupSummary = threads.summaries().single { it.id == group.id }
+        assertEquals(listOf(a.id, b.id), groupSummary.memberIds)
+        assertEquals(listOf("Study", "Calendar"), groupSummary.memberNames)
         assertTrue(threads.isMember(group.id, a.id))
         assertTrue(threads.threads().any { it.ownerAgentId == a.id && it.isMain })
         assertTrue(threads.summaries().any { it.id == group.id && it.title == "Semester" })

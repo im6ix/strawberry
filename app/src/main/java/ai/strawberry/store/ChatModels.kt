@@ -48,5 +48,6 @@ data class ChatSummary(
     val agentColor: String? = null,
     val agentAvatarPath: String? = null,
     val memberNames: List<String> = emptyList(),
+    val memberIds: List<Long> = emptyList(),
     val updatedAt: Long = createdAt,
 )

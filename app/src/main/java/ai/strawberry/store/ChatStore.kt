@@ -15,8 +15,14 @@ open class ChatStore(context: android.content.Context) {
     val readableDatabase: SQLiteDatabase get() = helper.readableDatabase
     val writableDatabase: SQLiteDatabase get() = helper.writableDatabase
 
-    /** Runs before a thread's approval/checkpoint rows are deleted, while they can still be read. */
-    internal var onBeforeThreadDelete: ((Long) -> Unit)? = null
+    /**
+     * Prepares notification/checkpoint cleanup while a thread's approval rows still exist.
+     * The returned action is only invoked after the delete transaction commits.
+     */
+    internal var onBeforeThreadDelete: ((Long) -> (() -> Unit)?)? = null
+
+    /** Cancels remaining agent approval work after deletion commits; when unset, the store falls back to SQL. */
+    internal var onBeforeAgentDelete: ((Long) -> Unit)? = null
 
     /** Runs after a thread and its rows are deleted so the UI can refresh. */
     internal var onThreadDeleted: ((Long) -> Unit)? = null
@@ -334,7 +340,7 @@ open class ChatStore(context: android.content.Context) {
     }
 
     fun deleteThread(threadId: Long) {
-        onBeforeThreadDelete?.invoke(threadId)
+        val cleanup = onBeforeThreadDelete?.invoke(threadId)
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -343,6 +349,7 @@ open class ChatStore(context: android.content.Context) {
         } finally {
             db.endTransaction()
         }
+        cleanup?.invoke()
         onThreadDeleted?.invoke(threadId)
     }
 
@@ -458,13 +465,12 @@ open class ChatStore(context: android.content.Context) {
             ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) <= 1 }
         }
         val threadsToDelete = (directThreadIds + emptyGroupIds).distinct()
-
-        // Notify the approval manager before rows disappear so notifications/background runs clear.
-        threadsToDelete.forEach { onBeforeThreadDelete?.invoke(it) }
+        val approvalHook = onBeforeAgentDelete
+        val threadCleanups = threadsToDelete.mapNotNull { onBeforeThreadDelete?.invoke(it) }
 
         db.beginTransaction()
         try {
-            cancelAgentApprovals(db, agentId, now)
+            if (approvalHook == null) cancelAgentApprovals(db, agentId, now)
             threadsToDelete.forEach { deleteThreadRows(db, it) }
             db.delete(
                 "thread_members",
@@ -483,6 +489,8 @@ open class ChatStore(context: android.content.Context) {
         } finally {
             db.endTransaction()
         }
+        threadCleanups.forEach { it() }
+        approvalHook?.invoke(agentId)
         threadsToDelete.forEach { onThreadDeleted?.invoke(it) }
         return true
     }
@@ -520,21 +528,27 @@ open class ChatStore(context: android.content.Context) {
         }
         rows.forEach { row ->
             val pending = row.status.equals(ApprovalStatus.PENDING.db(), ignoreCase = true)
-            val activeCheckpoint = db.rawQuery(
+            val answered = row.status.equals(ApprovalStatus.ANSWERED.db(), ignoreCase = true)
+            val activeCheckpoint = answered && db.rawQuery(
                 "SELECT 1 FROM run_checkpoints WHERE approval_id = ? AND status = ? LIMIT 1",
                 arrayOf(row.id.toString(), CheckpointStatus.ACTIVE.db()),
             ).use { it.moveToFirst() }
             if (!pending && !activeCheckpoint) return@forEach
-            db.update(
+            val updated = db.update(
                 "approvals",
                 ContentValues().apply {
                     put("status", ApprovalStatus.CANCELLED.db())
                     put("answer", Approval.OPTION_CANCEL)
                     put("answered_at", row.answeredAt ?: now)
                 },
-                "id = ?",
-                arrayOf(row.id.toString()),
+                "id = ? AND status IN (?, ?)",
+                arrayOf(
+                    row.id.toString(),
+                    ApprovalStatus.PENDING.db(),
+                    ApprovalStatus.ANSWERED.db(),
+                ),
             )
+            if (updated <= 0) return@forEach
             row.messageId?.let { messageId ->
                 db.update(
                     "messages",
@@ -546,12 +560,8 @@ open class ChatStore(context: android.content.Context) {
             db.update(
                 "run_checkpoints",
                 ContentValues().apply { put("status", CheckpointStatus.CANCELLED.db()) },
-                "approval_id = ? AND status IN (?, ?)",
-                arrayOf(
-                    row.id.toString(),
-                    CheckpointStatus.ACTIVE.db(),
-                    CheckpointStatus.RESUMED.db(),
-                ),
+                "approval_id = ?",
+                arrayOf(row.id.toString()),
             )
         }
     }

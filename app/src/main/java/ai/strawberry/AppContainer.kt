@@ -173,7 +173,12 @@ class AppContainer(
     }
 
     init {
-        chatStore.onBeforeThreadDelete = { threadId -> approvalManager.cancelThreadWork(threadId) }
+        chatStore.onBeforeThreadDelete = { threadId ->
+            approvalManager.prepareThreadDeleteCleanup(threadId)
+        }
+        chatStore.onBeforeAgentDelete = { agentId ->
+            runCatching { approvalManager.cancelForAgent(agentId, "agent deleted") }
+        }
         chatStore.onThreadDeleted = { threadId -> chatEvents.notifyChanged(threadId) }
         val startupNow = clock.millis()
         scheduleStore.recoverInterruptedRuns(startupNow)
@@ -310,7 +315,6 @@ class AppContainer(
                 runCatching { scheduler.cancel(schedule.id) }
                 scheduleStore.delete(schedule.id)
             }
-        runCatching { approvalManager.cancelForAgent(agentId, "agent deleted") }
         val deleted = chatStore.deleteAgent(agentId)
         if (deleted) {
             runCatching { chatEvents.notifyChanged(chatStore.strawberryAgentId()) }

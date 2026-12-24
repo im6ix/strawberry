@@ -51,11 +51,12 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
         if (!acc.hasMessage && acc.isMain && !includeEmptyMain) return
         // A set thread/group title wins; only untitled threads derive from the first user message.
         val title = acc.storedTitle.ifBlank { acc.firstUserTitle.orEmpty() }
-        val memberNames = if (acc.kind == ThreadKind.GROUP.name.lowercase()) {
-            agentNames(members(acc.id))
+        val memberIds = if (acc.kind == ThreadKind.GROUP.name.lowercase()) {
+            members(acc.id)
         } else {
             emptyList()
         }
+        val memberNames = agentNames(memberIds)
         out += ChatSummary(
             id = acc.id,
             createdAt = acc.createdAt,
@@ -71,6 +72,7 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
             agentColor = acc.agentColor,
             agentAvatarPath = acc.agentAvatarPath,
             memberNames = memberNames,
+            memberIds = memberIds,
             updatedAt = acc.updatedAt,
         )
     }

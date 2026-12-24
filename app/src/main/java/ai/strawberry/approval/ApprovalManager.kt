@@ -124,24 +124,49 @@ class ApprovalManager(
         }
     }
 
+    /**
+     * Snapshots notifications and parked schedule runs tied to a thread before its rows go away.
+     * Returns cleanup to invoke only after the thread deletion transaction commits.
+     */
+    internal fun prepareThreadDeleteCleanup(threadId: Long): () -> Unit {
+        val now = clock.millis()
+        val approvalsToClean = approvals.forThread(threadId).map { approval ->
+            val background = approvals.checkpointForApproval(approval.id)
+                ?.let { backgroundRef(it.payload) }
+            approval.id to background
+        }
+        return {
+            approvalsToClean.forEach { (approvalId, background) ->
+                notifier.cancelApproval(approvalId)
+                if (background != null && !hasOtherActiveCheckpoint(approvalId, background)) {
+                    scheduleStore?.finishParkedRun(
+                        runId = background.scheduleRunId,
+                        status = RunStatus.CANCELLED,
+                        error = "thread deleted",
+                        now = now,
+                    )
+                }
+            }
+        }
+    }
+
     /** Cancels notifications and parked schedule runs tied to a thread before its rows go away. */
     internal fun cancelThreadWork(threadId: Long) {
-        val now = clock.millis()
-        approvals.forThread(threadId).forEach { approval ->
-            notifier.cancelApproval(approval.id)
-            cleanupBackgroundCheckpoint(approval.id, "thread deleted", now)
-        }
+        prepareThreadDeleteCleanup(threadId)()
     }
 
     /** Deletes a thread after cancelling its approvals, notifications, and parked schedule runs. */
     fun deleteThread(threadId: Long) {
         val wiredToStore = chatStore.onBeforeThreadDelete != null
-        if (!wiredToStore) cancelThreadWork(threadId)
+        val cleanup = if (!wiredToStore) prepareThreadDeleteCleanup(threadId) else null
         chatStore.deleteThread(threadId)
-        if (!wiredToStore) chatEvents.notifyChanged(threadId)
+        if (!wiredToStore) {
+            cleanup?.invoke()
+            chatEvents.notifyChanged(threadId)
+        }
     }
 
-    /** Cancels pending/active approvals requested by an agent before its record is removed. */
+    /** Cancels pending/active approvals requested by an agent once its record is removed. */
     fun cancelForAgent(agentId: Long, reason: String = "agent deleted") {
         val now = clock.millis()
         approvals.forRequestingAgent(agentId).forEach { approval ->

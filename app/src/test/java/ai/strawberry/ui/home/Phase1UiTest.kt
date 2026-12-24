@@ -109,7 +109,6 @@ class Phase1UiTest {
         store.saveAgentMessage(group.id, calendar.id, "assistant", "Exam next week.")
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("not used") },
             assist = NoAssist(),
             scope = scope,
             agents = agents,
@@ -150,7 +149,6 @@ class Phase1UiTest {
         store.saveMessage(main.id, "user", "earlier photo", image.absolutePath, "image/jpeg")
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("not used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "vision-model" },

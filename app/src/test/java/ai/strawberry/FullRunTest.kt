@@ -111,7 +111,6 @@ class FullRunTest {
         val client = GoApiClient(server.url("/v1/chat/completions").toString(), "sk-test", "sess-full")
         val vm = ChatViewModel(
             store = store,
-            newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
             scope = scope,
             defaultModel = { "test-model" },

@@ -139,6 +139,44 @@ class AgentDeletionTest {
     }
 
     @Test
+    fun `deleting an agent preserves an expired approval with an active checkpoint`() {
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val study = agents.create("Study", "Quizzes.", "Track quizzes.")
+        val studyMain = store.mainThread(study.id)
+        val expired = pendingApproval(studyMain.id, calendar.id, "Expired question")
+        store.writableDatabase.execSQL(
+            "UPDATE approvals SET status = ? WHERE id = ?",
+            arrayOf<Any>(ApprovalStatus.EXPIRED.db(), expired.id),
+        )
+
+        assertTrue(store.deleteAgent(calendar.id))
+
+        val kept = approvals.get(expired.id)!!
+        assertEquals(ApprovalStatus.EXPIRED, kept.status)
+        assertNull(kept.answer)
+        assertEquals(CheckpointStatus.ACTIVE, approvals.checkpointForApproval(expired.id)!!.status)
+    }
+
+    @Test
+    fun `failed agent deletion skips deferred thread and approval cleanup`() {
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        var threadCleanupRan = false
+        var approvalCleanupRan = false
+        store.onBeforeThreadDelete = { { threadCleanupRan = true } }
+        store.onBeforeAgentDelete = { approvalCleanupRan = true }
+        store.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_agent_delete BEFORE DELETE ON agents " +
+                "BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+
+        assertTrue(runCatching { store.deleteAgent(calendar.id) }.isFailure)
+
+        assertNotNull(agents.get(calendar.id))
+        assertFalse(threadCleanupRan)
+        assertFalse(approvalCleanupRan)
+    }
+
+    @Test
     fun `strawberry supervisor and missing agents cannot be deleted`() {
         val strawberry = agents.strawberry()
         val strawberryMain = store.mainThread(strawberry.id)

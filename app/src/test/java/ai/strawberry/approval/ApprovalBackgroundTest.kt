@@ -688,6 +688,27 @@ class ApprovalBackgroundTest {
     }
 
     @Test
+    fun `failed thread deletion keeps parked run and notification`() {
+        val (scheduleId, approvalId) = parkScheduleRun()
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)
+        container.chatStore.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_thread_delete BEFORE DELETE ON threads " +
+                "BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+
+        assertTrue(runCatching { container.chatStore.deleteThread(chatId) }.isFailure)
+
+        assertNotNull(container.chatStore.thread(chatId))
+        assertNotNull(container.approvalStore.get(approvalId))
+        assertEquals(RunStatus.PARKED, container.scheduleStore.latestRun(scheduleId)!!.status)
+        assertEquals(
+            1,
+            shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+                .allNotifications.size,
+        )
+    }
+
+    @Test
     fun `deleting thread through ChatStore cancels parked run notification and notifies events`() {
         val (scheduleId, approvalId) = parkScheduleRun()
         assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).allNotifications.size)

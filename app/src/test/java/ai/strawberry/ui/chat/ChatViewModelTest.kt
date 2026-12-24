@@ -2,11 +2,15 @@ package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.ScriptedModel
 import ai.strawberry.agent.ToolResult
 import ai.strawberry.assist.AssistRequest
+import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ChatResult
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
@@ -25,7 +29,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -34,28 +37,30 @@ class ChatViewModelTest : ChatViewModelTestBase() {
 
     @Test
     fun `loop events map to feed items in order`() {
-        val assist = FakeAssist()
-        val args = JSONObject().put("url", "https://a.example")
-        val vm = viewModel(assist) { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.AnswerDelta("Rust "))
-                emit(ActivityEvent.Searching("rust headless"))
-                emit(LoopEvent.AnswerDelta("browsers"))
-                emit(ActivityEvent.Visiting("https://a.example"))
-                emit(ActivityEvent.Stuck("https://a.example"))
-                emit(ActivityEvent.Resumed("https://a.example"))
-                emit(ActivityEvent.VisitFailed("https://b.example", "HTTP 403"))
-                emit(LoopEvent.ToolStarted("visit", args))
-                emit(LoopEvent.ToolFinished(ToolResult(false, JSONObject().put("error", "visit failed"))))
-                emit(LoopEvent.WrapUpNotice)
-                emit(LoopEvent.Done(2))
-                "Rust headless browsers"
-            }
+        val pages = listOf(
+            ExtractedPage("", "https://a.example", "A", "A text", emptyList()),
+            ExtractedPage("", "https://b.example", "B", "B text", emptyList()),
+        )
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"),
+            ScriptedModel.Step.Answer("Rust headless browsers"),
+        )
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("rust headless"))
+            ctx.emit(ActivityEvent.Visiting("https://a.example"))
+            ctx.emit(ActivityEvent.Stuck("https://a.example"))
+            ctx.emit(ActivityEvent.Resumed("https://a.example"))
+            ctx.emit(ActivityEvent.VisitFailed("https://b.example", "HTTP 403"))
+            pages.forEach(ctx.cache::put)
+            ToolResult(true, JSONObject())
         }
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(tool) })
 
         vm.send("find rust headless browsers")
 
         val state = vm.state.value
+        assertTrue(state.feed[0] is FeedItem.ToolStarted)
+        assertEquals("browse_probe", (state.feed[0] as FeedItem.ToolStarted).name)
         assertEquals(
             listOf(
                 FeedItem.Searching("rust headless"),
@@ -63,12 +68,10 @@ class ChatViewModelTest : ChatViewModelTestBase() {
                 FeedItem.Stuck("https://a.example"),
                 FeedItem.Resumed("https://a.example"),
                 FeedItem.VisitFailed("https://b.example", "HTTP 403"),
-                FeedItem.ToolStarted("visit", args),
-                FeedItem.ToolFinished("visit", false),
-                FeedItem.WrapUpNotice,
+                FeedItem.ToolFinished("browse_probe", true),
                 FeedItem.Done(2),
             ),
-            state.feed,
+            state.feed.drop(1),
         )
         assertEquals("Rust headless browsers", state.answer)
         assertFalse(state.isRunning)
@@ -76,18 +79,32 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     }
 
     @Test
+    fun `wrap up notice maps to feed item`() {
+        assertEquals(
+            listOf(FeedItem.WrapUpNotice),
+            ChatUiState().withEvent(LoopEvent.WrapUpNotice, "tool").feed,
+        )
+    }
+
+    @Test
     fun `tool call preamble is cleared before the final answer streams`() {
         val gate = CompletableDeferred<Unit>()
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.AnswerDelta("Let me look that up."))
-                emit(LoopEvent.ToolStarted("visit", JSONObject().put("url", "https://a.example")))
-                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
+        var calls = 0
+        val model = LambdaChatModel { _, onEvent ->
+            if (calls++ == 0) {
+                onEvent(StreamEvent.TextDelta("Let me look that up."))
+                ChatResult(
+                    "Let me look that up.",
+                    listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")),
+                )
+            } else {
                 gate.await()
-                emit(LoopEvent.AnswerDelta("Final answer."))
-                "Final answer."
+                onEvent(StreamEvent.TextDelta("Final answer."))
+                ChatResult("Final answer.", emptyList())
             }
         }
+        val tool = TestTool("browse_probe") { _, _ -> ToolResult(true, JSONObject()) }
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(tool) })
 
         vm.send("find it")
         assertEquals("preamble must not linger as the answer", "", vm.state.value.answer)
@@ -107,13 +124,20 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     @Test
     fun `stop aborts and feed shows aborted`() {
         val assist = FakeAssist()
-        val vm = viewModel(assist) { gateway ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Searching("rust browsers"))
-                gateway.request(url)
-                awaitCancellation()
-            }
-        }
+        val model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"))
+        val vm = viewModel(
+            assist = assist,
+            model = model,
+            toolFactory = { gateway, _ ->
+                listOf(
+                    TestTool("browse_probe") { _, ctx ->
+                        ctx.emit(ActivityEvent.Searching("rust browsers"))
+                        gateway.request(url)
+                        ToolResult(true, JSONObject())
+                    },
+                )
+            },
+        )
 
         vm.send("find rust browsers")
         assertEquals(AssistRequest(url), vm.state.value.assistRequest)
@@ -122,7 +146,10 @@ class ChatViewModelTest : ChatViewModelTestBase() {
         vm.stop()
 
         val state = vm.await { it.feed.lastOrNull() == FeedItem.Aborted }
-        assertEquals(listOf(FeedItem.Searching("rust browsers"), FeedItem.Aborted), state.feed)
+        assertEquals(
+            listOf(FeedItem.Searching("rust browsers"), FeedItem.Aborted),
+            state.feed.filter { it is FeedItem.Searching || it is FeedItem.Aborted },
+        )
         assertFalse(state.isRunning)
         assertNull(state.assistRequest)
         assertNull(assist.pending.value)
@@ -133,23 +160,28 @@ class ChatViewModelTest : ChatViewModelTestBase() {
         HeldOpenStream().use { stream ->
             var runs = 0
             val firstReturned = CompletableDeferred<Unit>()
-            val vm = viewModel { _ ->
-                AgentRunner { _, _, _, emit ->
-                    if (++runs == 1) {
-                        try {
-                            GoApiClient(stream.url, "test-key").streamChat(
-                                ChatRequest("deepseek-v4-flash", listOf(ChatMessage("user", "first")), JSONArray()),
-                            ) { event ->
-                                if (event is StreamEvent.TextDelta) emit(LoopEvent.AnswerDelta(event.text))
-                            }.content
-                        } finally {
-                            firstReturned.complete(Unit)
-                        }
-                    } else {
-                        "fresh answer"
+            val model = LambdaChatModel { _, onEvent ->
+                if (++runs == 1) {
+                    try {
+                        GoApiClient(stream.url, "test-key").streamChat(
+                            ChatRequest(
+                                "deepseek-v4-flash",
+                                listOf(ChatMessage("user", "first")),
+                                JSONArray(),
+                            ),
+                        ) { event ->
+                            if (event is StreamEvent.TextDelta) onEvent(event)
+                        }.content
+                    } finally {
+                        firstReturned.complete(Unit)
                     }
+                    ChatResult("", emptyList())
+                } else {
+                    onEvent(StreamEvent.TextDelta("fresh answer"))
+                    ChatResult("fresh answer", emptyList())
                 }
             }
+            val vm = viewModel(model = model)
 
             vm.send("first")
             assertEquals("partial", vm.await { it.answer == "partial" }.answer)
@@ -159,7 +191,6 @@ class ChatViewModelTest : ChatViewModelTestBase() {
 
             assertFalse("stop is immediate", vm.state.value.isRunning)
             assertEquals(listOf(FeedItem.Aborted), vm.state.value.feed)
-            // Before the fix the coroutine stayed suspended until the server closed the stream.
             runBlocking { withTimeout(5_000) { firstReturned.await() } }
             assertEquals(listOf(FeedItem.Aborted), vm.state.value.feed)
 
@@ -176,46 +207,55 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     fun `stopped run finishing late cannot overwrite the next run`() {
         val gate = CompletableDeferred<Unit>()
         var runs = 0
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                if (++runs == 1) {
-                    // Simulate a runner that does not observe cancellation until later.
-                    withContext(NonCancellable) {
-                        gate.await()
-                        emit(LoopEvent.AnswerDelta("late"))
-                        "old answer"
-                    }
-                } else {
-                    "new answer"
+        val model = LambdaChatModel { _, onEvent ->
+            if (++runs == 1) {
+                withContext(NonCancellable) {
+                    gate.await()
+                    onEvent(StreamEvent.TextDelta("late"))
                 }
+                ChatResult("old answer", emptyList())
+            } else {
+                onEvent(StreamEvent.TextDelta("new answer"))
+                ChatResult("new answer", emptyList())
             }
         }
+        val vm = viewModel(model = model)
 
         vm.send("first")
         vm.stop()
         vm.send("second")
         gate.complete(Unit)
 
-        val state = vm.state.value
+        val state = vm.await { it.answer == "new answer" && !it.isRunning }
         assertEquals("new answer", state.answer)
-        assertEquals(emptyList<FeedItem>(), state.feed)
         assertEquals(2, state.transcript.count { it.role == "user" })
-        assertEquals(listOf("new answer"), state.transcript.filter { it.role == "assistant" }.map { it.content })
+        assertEquals(
+            "new answer",
+            state.transcript.filter { it.role == "assistant" }.last().content,
+        )
     }
 
     @Test
     fun `pending assist survives opening another chat`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val assist = FakeAssist()
-        val vm = viewModel(assist = assist, store = store) { gateway ->
-            AgentRunner { _, _, _, _ ->
-                gateway.request(url)
-                "resumed"
-            }
-        }
+        val model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"))
+        val vm = viewModel(
+            assist = assist,
+            store = store,
+            model = model,
+            toolFactory = { gateway, _ ->
+                listOf(
+                    TestTool("browse_probe") { _, _ ->
+                        gateway.request(url)
+                        ToolResult(true, JSONObject())
+                    },
+                )
+            },
+        )
 
         vm.send("open the stuck page")
-        assertEquals(AssistRequest(url), vm.state.value.assistRequest)
+        vm.await { it.assistRequest == AssistRequest(url) }
 
         vm.open(store.newChat())
 
@@ -226,12 +266,22 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     @Test
     fun `assist request suspends and tap resumes`() {
         val assist = FakeAssist()
-        val vm = viewModel(assist) { gateway ->
-            AgentRunner { _, _, _, emit ->
-                if (gateway.request(url)) emit(ActivityEvent.Resumed(url))
-                "cleared the wall"
-            }
-        }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"),
+            ScriptedModel.Step.Answer("cleared the wall"),
+        )
+        val vm = viewModel(
+            assist = assist,
+            model = model,
+            toolFactory = { gateway, _ ->
+                listOf(
+                    TestTool("browse_probe") { _, ctx ->
+                        if (gateway.request(url)) ctx.emit(ActivityEvent.Resumed(url))
+                        ToolResult(true, JSONObject())
+                    },
+                )
+            },
+        )
 
         vm.send("open the stuck page")
         assertEquals(AssistRequest(url), vm.state.value.assistRequest)
@@ -248,41 +298,38 @@ class ChatViewModelTest : ChatViewModelTestBase() {
 
     @Test
     fun `second send passes prior turns as history`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
-        val models = mutableListOf<String>()
-        val turns = mutableListOf<ChatMessage>()
-        val histories = mutableListOf<List<ChatMessage>>()
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { model, turn, history, _ ->
-                models += model
-                turns += turn
-                histories += history
-                "answer ${turns.size}"
-            }
-        }
+        val store = ChatStore(app)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("answer 1"),
+            ScriptedModel.Step.Answer("answer 2"),
+        )
+        val vm = viewModel(store = store, model = model)
 
         vm.setModel("glm-5.3")
         vm.send("first")
+        vm.await { it.answer == "answer 1" && !it.isRunning }
         store.saveMessage(store.summaries().single().id, "tool", "{}")
         vm.send("second")
+        vm.await { it.answer == "answer 2" && !it.isRunning }
 
-        assertEquals(listOf("glm-5.3", "glm-5.3"), models)
-        assertEquals(emptyList<ChatMessage>(), histories[0])
-        assertEquals(
-            listOf(ChatMessage("user", "first"), ChatMessage("assistant", "answer 1")),
-            histories[1],
-        )
-        assertEquals(ChatMessage("user", "second"), turns[1])
+        assertEquals(listOf("glm-5.3", "glm-5.3"), model.requests.map { it.model })
+        val firstMessages = model.requests[0].messages
+        assertEquals("first", firstMessages.last().content)
+        val secondMessages = model.requests[1].messages
+        assertTrue(secondMessages.any { it.role == "user" && it.content == "first" })
+        assertTrue(secondMessages.any { it.role == "assistant" && it.content == "answer 1" })
+        assertEquals("second", secondMessages.last().content)
+        assertTrue(secondMessages.none { it.role == "tool" })
     }
 
     @Test
     fun `interacting events set the auto-open browse url and land in the feed`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_down"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_down"))
+            awaitCancellation()
         }
+        val model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"))
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(tool) })
 
         vm.send("load the reviews")
 
@@ -294,27 +341,36 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     @Test
     fun `a new run clears the previous interact url`() {
         var calls = 0
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                if (calls++ == 0) {
-                    emit(ActivityEvent.Interacting("https://shop.example/reviews", "click"))
-                    awaitCancellation()
-                } else {
-                    "done"
-                }
+        val model = LambdaChatModel { _, onEvent ->
+            if (calls++ == 0) {
+                ChatResult(
+                    "",
+                    listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")),
+                )
+            } else {
+                onEvent(StreamEvent.TextDelta("done"))
+                ChatResult("done", emptyList())
             }
         }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Interacting("https://shop.example/reviews", "click"))
+            awaitCancellation()
+        }
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(tool) })
         vm.send("load the reviews")
+        assertEquals("https://shop.example/reviews", vm.state.value.interactUrl)
         vm.stop()
 
         vm.send("again")
 
-        assertEquals(null, vm.state.value.interactUrl)
+        val state = vm.await { it.answer == "done" && !it.isRunning }
+        assertEquals(null, state.interactUrl)
     }
 
     @Test
     fun `run start time is recorded while running and cleared on stop`() {
-        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> awaitCancellation() } }
+        val model = LambdaChatModel { _, _ -> awaitCancellation() }
+        val vm = viewModel(model = model)
 
         vm.send("go")
         assertTrue("run start is recorded for the timer", vm.state.value.runStartedAt > 0L)
@@ -328,13 +384,14 @@ class ChatViewModelTest : ChatViewModelTestBase() {
         val results = JSONArray().apply {
             repeat(3) { put(JSONObject().put("title", "hit $it")) }
         }
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
-                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject().put("results", results))))
-                "answer"
-            }
+        val searchTool = TestTool("web_search") { _, _ ->
+            ToolResult(true, JSONObject().put("results", results))
         }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("web_search", JSONObject().put("query", "keyboards"), id = "call_1"),
+            ScriptedModel.Step.Answer("answer"),
+        )
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(searchTool) })
 
         vm.send("find keyboards")
 

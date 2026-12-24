@@ -191,4 +191,38 @@ class AppContainerTest {
         assertEquals(ApprovalStatus.ANSWERED, kept.status)
         assertEquals("Yes", kept.answer)
     }
+
+    @Test
+    fun `deleteAgent preserves expired approvals with active checkpoints`() {
+        val agents = container.agentStore
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val study = agents.create("Study", "Quizzes.", "Track quizzes.")
+        val studyMain = container.chatStore.mainThread(study.id)
+        val expired = container.approvalStore.createPending(
+            threadId = studyMain.id,
+            requestingAgentId = calendar.id,
+            kind = ApprovalKind.ASK_USER,
+            capability = null,
+            toolName = "ask_user",
+            toolCallId = "call",
+            question = "Expired?",
+            options = listOf("Yes"),
+            expiresAt = 100_000L,
+            now = 100L,
+        ) { "{}" }
+        container.chatStore.writableDatabase.execSQL(
+            "UPDATE approvals SET status = ? WHERE id = ?",
+            arrayOf<Any>(ApprovalStatus.EXPIRED.db(), expired.id),
+        )
+
+        assertTrue(container.deleteAgent(calendar.id))
+
+        val kept = container.approvalStore.get(expired.id)!!
+        assertEquals(ApprovalStatus.EXPIRED, kept.status)
+        assertNull(kept.answer)
+        assertEquals(
+            CheckpointStatus.ACTIVE,
+            container.approvalStore.checkpointForApproval(expired.id)!!.status,
+        )
+    }
 }

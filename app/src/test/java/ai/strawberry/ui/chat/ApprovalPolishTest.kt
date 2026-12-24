@@ -82,7 +82,6 @@ class ApprovalPolishTest {
 
     private fun viewModel(): ChatViewModel = ChatViewModel(
         store = store,
-        newRunner = { throw AssertionError("legacy runner must not be used") },
         assist = NoAssist(),
         scope = scope,
         defaultModel = { "model-a" },

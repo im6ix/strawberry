@@ -276,7 +276,7 @@ private fun ChatCard(
     val sources = if (summary.sourceCount == 1) "1 source" else "${summary.sourceCount} sources"
     val statusText = if (summary.answered) "Answered" else "No answer yet"
     val memberEmojis = if (isGroup) {
-        summary.memberNames.mapNotNull { name -> agents.firstOrNull { it.name == name }?.avatarEmoji }
+        summary.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id }?.avatarEmoji }
     } else {
         emptyList()
     }

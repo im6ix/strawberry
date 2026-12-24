@@ -1,25 +1,17 @@
 package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
-import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.ScriptedModel
 import ai.strawberry.agent.ToolResult
-import ai.strawberry.assist.AssistRequest
-import ai.strawberry.net.ChatMessage
-import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
-import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import android.util.Base64
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,15 +29,12 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `open loads transcript without starting a run`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "hello")
         store.saveMessage(chat, "assistant", "hi there")
-        var built = 0
-        val vm = viewModel(store = store) { _ ->
-            built++
-            AgentRunner { _, _, _, _ -> "unused" }
-        }
+        val model = ScriptedModel()
+        val vm = viewModel(store = store, model = model)
 
         vm.open(chat)
 
@@ -54,48 +43,54 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
             vm.state.value.transcript,
         )
         assertFalse(vm.state.value.isRunning)
-        assertEquals(0, built)
+        assertTrue(model.requests.isEmpty())
     }
 
     @Test
     fun `reopening the active chat keeps its live run state`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val gate = CompletableDeferred<Unit>()
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Searching("keyboards"))
-                gate.await()
-                "done"
-            }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"),
+            ScriptedModel.Step.Answer("done"),
+        )
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("keyboards"))
+            gate.await()
+            ToolResult(true, JSONObject())
         }
+        val vm = viewModel(store = store, model = model, toolFactory = { _, _ -> listOf(tool) })
 
         vm.send("find keyboards")
+        vm.await { it.feed.any { it is FeedItem.Searching } }
         vm.open(vm.state.value.chatId!!)
 
         assertTrue(vm.state.value.isRunning)
-        assertEquals(listOf(FeedItem.Searching("keyboards")), vm.state.value.feed)
+        assertTrue(vm.state.value.feed.contains(FeedItem.Searching("keyboards")))
 
         gate.complete(Unit)
-        vm.await { !it.isRunning }
+        vm.await { !it.isRunning && it.answer == "done" }
     }
 
     @Test
     fun `new chat clears view state without cancelling the run`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val drain = CompletableDeferred<Unit>()
-        val histories = mutableListOf<List<ChatMessage>>()
-        var started = false
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, history, _ ->
-                started = true
-                histories += history
+        val prompts = mutableListOf<String>()
+        var calls = 0
+        val model = LambdaChatModel { request, _ ->
+            prompts += request.messages.last().content
+            if (calls++ == 0) {
                 drain.await()
-                "old answer"
+                ChatResult("old answer", emptyList())
+            } else {
+                ChatResult("fresh answer", emptyList())
             }
         }
+        val vm = viewModel(store = store, model = model)
 
         vm.send("old question")
-        assertTrue(started)
+        vm.await { it.isRunning }
         val oldChat = store.summaries().single().id
 
         vm.newChat()
@@ -121,28 +116,42 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         )
 
         vm.send("fresh question")
-        assertEquals(emptyList<ChatMessage>(), histories.last())
-        assertEquals(2, store.summaries().size)
+        vm.await { !it.isRunning && it.answer == "fresh answer" }
+        assertEquals(listOf("old question", "fresh question"), prompts)
+        assertEquals(
+            listOf(
+                StoredMessage("user", "old question"),
+                StoredMessage("assistant", "old answer", senderAgentId = store.strawberryAgentId()),
+                StoredMessage("user", "fresh question"),
+                StoredMessage("assistant", "fresh answer", senderAgentId = store.strawberryAgentId()),
+            ),
+            store.messages(oldChat),
+        )
     }
 
     @Test
     fun `stale run completion does not leak into the opened chat`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val drain = CompletableDeferred<Unit>()
-        var started = false
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, _, emit ->
-                started = true
-                emit(LoopEvent.AnswerDelta("partial"))
-                emit(ActivityEvent.Searching("question A"))
-                drain.await()
-                emit(ActivityEvent.Searching("stale"))
-                "A answer"
+        var calls = 0
+        val model = LambdaChatModel { _, onEvent ->
+            if (calls++ == 0) {
+                ChatResult("", listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")))
+            } else {
+                onEvent(StreamEvent.TextDelta("A answer"))
+                ChatResult("A answer", emptyList())
             }
         }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("question A"))
+            drain.await()
+            ctx.emit(ActivityEvent.Searching("stale"))
+            ToolResult(true, JSONObject())
+        }
+        val vm = viewModel(store = store, model = model, toolFactory = { _, _ -> listOf(tool) })
 
         vm.send("question A")
-        assertTrue(started)
+        vm.await { it.feed.contains(FeedItem.Searching("question A")) }
         val chatA = store.summaries().single().id
         val chatB = store.newChat()
 
@@ -176,19 +185,17 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         file.writeBytes(bytes)
         val expected = Base64.encodeToString(bytes, Base64.NO_WRAP)
         val store = ChatStore(app)
-        val turns = mutableListOf<ChatMessage>()
-        val histories = mutableListOf<List<ChatMessage>>()
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, turn, history, _ ->
-                turns += turn
-                histories += history
-                "seen"
-            }
-        }
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("seen"),
+            ScriptedModel.Step.Answer("and again"),
+        )
+        val vm = viewModel(store = store, model = model)
 
         vm.send("describe this", listOf(StoredAttachment(file.absolutePath, "image/jpeg")))
+        vm.await { it.answer == "seen" && !it.isRunning }
 
-        assertEquals(listOf(expected), turns[0].images)
+        val firstTurn = model.requests[0].messages.last()
+        assertEquals(listOf(expected), firstTurn.images)
         val chat = store.summaries().single().id
         assertEquals(
             listOf(
@@ -199,9 +206,10 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         )
 
         vm.send("and again")
+        vm.await { it.answer == "and again" && !it.isRunning }
 
-        assertTrue(histories[1].first().images.isEmpty())
-        assertEquals("describe this\n[image]", histories[1].first().content)
+        val historyImage = model.requests[1].messages.single { it.content == "describe this\n[image]" }
+        assertTrue(historyImage.images.isEmpty())
     }
 
     @Test
@@ -214,7 +222,7 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         store.saveMessage(chat, "user", "duplicate", first.absolutePath, "image/jpeg")
         store.saveMessage(chat, "user", "duplicate", second.absolutePath, "image/jpeg")
         store.saveMessage(chat, "assistant", "answer")
-        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store = store, model = ScriptedModel())
         vm.open(chat)
 
         vm.deleteMessage(chat, 1)
@@ -239,13 +247,13 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `editMessage purges the thread from the edited message onward`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "first question")
         store.saveMessage(chat, "assistant", "first answer")
         store.saveMessage(chat, "user", "second question")
         store.saveMessage(chat, "assistant", "second answer")
-        val vm = viewModel(store = store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store = store, model = ScriptedModel())
         vm.open(chat)
 
         vm.editMessage(2)
@@ -262,14 +270,13 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `editMessage stops an in-flight run before purging`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "first question")
         store.saveMessage(chat, "assistant", "first answer")
         store.saveMessage(chat, "user", "second question")
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, _, _ -> awaitCancellation() }
-        }
+        val model = LambdaChatModel { _, _ -> awaitCancellation() }
+        val vm = viewModel(store = store, model = model)
         vm.open(chat)
         vm.send("second question")
 
@@ -284,32 +291,21 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `recheck continues the same chat with a browser follow-up turn`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "read the members page")
         store.saveMessage(chat, "assistant", "That page needs a login.")
-        val turns = mutableListOf<ChatMessage>()
-        val histories = mutableListOf<List<ChatMessage>>()
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, turn, history, _ ->
-                turns += turn
-                histories += history
-                "Checked it after login."
-            }
-        }
+        val model = ScriptedModel(ScriptedModel.Step.Answer("Checked it after login."))
+        val vm = viewModel(store = store, model = model)
         vm.open(chat)
 
         vm.recheck("https://site.example/members")
 
-        assertEquals(1, turns.size)
-        assertTrue(turns.single().content.contains("https://site.example/members"))
-        assertEquals(
-            listOf(
-                ChatMessage("user", "read the members page"),
-                ChatMessage("assistant", "That page needs a login."),
-            ),
-            histories.single(),
-        )
+        vm.await { it.answer == "Checked it after login." && !it.isRunning }
+        val request = model.requests.single()
+        assertTrue(request.messages.last().content.contains("https://site.example/members"))
+        assertTrue(request.messages.any { it.content == "read the members page" })
+        assertTrue(request.messages.any { it.content.contains("That page needs a login.") })
         assertEquals("Checked it after login.", vm.state.value.answer)
         assertEquals(4, store.messages(chat).size)
         assertEquals(chat, vm.state.value.chatId)
@@ -317,13 +313,12 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `clearing history resets the live chat and stops an active run`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "old question")
         store.saveMessage(chat, "assistant", "old answer")
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, _, _ -> awaitCancellation() }
-        }
+        val model = LambdaChatModel { _, _ -> awaitCancellation() }
+        val vm = viewModel(store = store, model = model)
         vm.open(chat)
         vm.send("active question")
         assertTrue(vm.state.value.isRunning)
@@ -343,13 +338,12 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `clearing local history before store clear stops the run without touching rows`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         store.saveMessage(chat, "user", "old question")
         store.saveMessage(chat, "assistant", "old answer")
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, _, _, _ -> awaitCancellation() }
-        }
+        val model = LambdaChatModel { _, _ -> awaitCancellation() }
+        val vm = viewModel(store = store, model = model)
         vm.open(chat)
         vm.send("active question")
         assertTrue(vm.state.value.isRunning)
@@ -365,31 +359,31 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
     @Test
     fun `stored default model seeds the session and new chats`() {
         val models = mutableListOf<String>()
-        val vm = viewModel(defaultModel = { "kimi-k3" }) { _ ->
-            AgentRunner { model, _, _, _ ->
-                models += model
-                "ok"
-            }
+        val model = LambdaChatModel { request, _ ->
+            models += request.model
+            ChatResult("ok", emptyList())
         }
+        val vm = viewModel(model = model, defaultModel = { "kimi-k3" })
 
         assertEquals("kimi-k3", vm.state.value.modelId)
+
+        vm.send("fresh chat")
+        vm.await { it.answer == "ok" && !it.isRunning }
+        assertEquals(listOf("kimi-k3"), models)
 
         vm.setModel("glm-5.3")
         assertEquals("glm-5.3", vm.state.value.modelId)
 
         vm.newChat()
         assertEquals("kimi-k3", vm.state.value.modelId)
-
-        vm.send("fresh chat")
-        assertEquals(listOf("kimi-k3"), models)
     }
 
     @Test
     fun `refreshFromStore refreshes the open matching chat only`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         val chat = store.newChat()
         val other = store.newChat()
-        val vm = viewModel(store = store) { _ -> AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store = store, model = ScriptedModel())
         vm.open(chat)
         assertTrue(vm.state.value.transcript.isEmpty())
 
@@ -406,9 +400,9 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
 
     @Test
     fun `opening a deleted chat is ignored and send never writes orphan messages`() {
-        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val store = ChatStore(app)
         store.clearAll()
-        val vm = viewModel(store = store) { _ -> AgentRunner { _, _, _, _ -> "ok" } }
+        val vm = viewModel(store = store, model = ScriptedModel(ScriptedModel.Step.Answer("ok")))
 
         vm.open(9999L)
         assertNull(vm.state.value.chatId)
@@ -418,7 +412,7 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         store.clearAll()
         vm.send("after external clear")
 
-        val state = vm.await { !it.isRunning }
+        val state = vm.await { !it.isRunning && it.answer == "ok" }
         assertTrue(state.chatId != null && state.chatId != chat)
         val summaries = store.summaries()
         assertEquals(1, summaries.size)

@@ -108,6 +108,28 @@ class HomePolishTest {
     }
 
     @Test
+    fun `group avatar maps member emojis by id when agents share a name`() {
+        val agents = AgentStore(app)
+        val store = ChatStore(app)
+        val university = agents.create("University", "Checks the portal.", "Check daily.", avatarEmoji = "🎓")
+        val calendar = agents.create("Calendar", "Tracks events.", "Track exams.", avatarEmoji = "🗓️")
+        store.writableDatabase.execSQL(
+            "UPDATE agents SET name = ? WHERE id = ?",
+            arrayOf<Any>("University", calendar.id),
+        )
+        val group = store.createGroupThread(listOf(university.id, calendar.id), "Semester")
+        store.saveMessage(group.id, "user", "What is due?")
+        val vm = viewModel(store, agents)
+        compose.setContent {
+            StrawberryTheme {
+                HomeScreen(vm = vm, onNewChat = {}, onOpenChat = {}, onSettings = {})
+            }
+        }
+
+        compose.onNodeWithContentDescription("Group avatar for Semester: 🎓 🗓️").assertIsDisplayed()
+    }
+
+    @Test
     fun `new group dialog shows agent avatars and creates a group`() {
         val agents = AgentStore(app)
         val store = ChatStore(app)

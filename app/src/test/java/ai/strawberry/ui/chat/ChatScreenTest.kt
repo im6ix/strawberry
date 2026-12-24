@@ -1,13 +1,19 @@
 package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
-import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.PageCache
+import ai.strawberry.agent.ScriptedModel
+import ai.strawberry.agent.Tool
 import ai.strawberry.agent.ToolResult
 import ai.strawberry.assist.AssistRequest
 import ai.strawberry.browse.AssistGateway
-import ai.strawberry.net.ChatMessage
+import ai.strawberry.browse.ExtractedPage
+import ai.strawberry.net.ChatModel
+import ai.strawberry.net.ChatResult
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.ModelInfo
+import ai.strawberry.net.StreamEvent
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.StoredMessage
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -72,8 +78,16 @@ class ChatScreenTest {
     private fun viewModel(
         store: ChatStore = ChatStore(app),
         assist: FakeAssist = FakeAssist(),
-        runner: (AssistGateway) -> AgentRunner,
-    ): ChatViewModel = ChatViewModel(store, runner, assist, scope)
+        model: ChatModel = ScriptedModel(),
+        toolFactory: (AssistGateway, PageCache) -> List<Tool> = { _, _ -> emptyList() },
+    ): ChatViewModel = testTurnChainViewModel(
+        store = store,
+        agents = AgentStore(app),
+        assist = assist,
+        scope = scope,
+        model = model,
+        toolFactory = toolFactory,
+    )
 
     private fun content(
         vm: ChatViewModel,
@@ -99,12 +113,14 @@ class ChatScreenTest {
 
     @Test
     fun `interacting shows a feed row and the header opens the browser`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_to_bottom"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Interacting("https://shop.example/reviews", "scroll_to_bottom"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.send("load the reviews")
         var opens = 0
         content(vm, onOpenBrowser = { opens++ })
@@ -118,12 +134,14 @@ class ChatScreenTest {
 
     @Test
     fun `tapping a visiting feed row opens the page in the browser`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Visiting("https://a.example/reviews"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Visiting("https://a.example/reviews"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.send("check reviews")
         var opened: String? = null
         content(vm, onOpenUrl = { opened = it })
@@ -140,7 +158,7 @@ class ChatScreenTest {
         store.saveMessage(chat, "user", "Compare mechanical keyboards")
         store.saveMessage(chat, "assistant", "# Best options\n\nI compared current prices.")
         store.saveMessage(chat, "tool", "hidden tool payload")
-        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store)
         vm.open(chat)
         content(vm)
 
@@ -159,12 +177,13 @@ class ChatScreenTest {
     @Test
     @Config(qualifiers = "w400dp-h830dp")
     fun `running shows stage label pulsing dot and six segments`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.ToolStarted("web_search", JSONObject().put("query", "keyboards")))
-                awaitCancellation()
-            }
-        }
+        val tool = TestTool("web_search") { _, _ -> awaitCancellation() }
+        val vm = viewModel(
+            model = ScriptedModel(
+                ScriptedModel.Step.Tool("web_search", JSONObject().put("query", "keyboards"), id = "call_1"),
+            ),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.send("find keyboards")
         content(vm)
 
@@ -179,20 +198,26 @@ class ChatScreenTest {
         val results = JSONArray().apply {
             repeat(5) { put(JSONObject().put("title", "hit $it")) }
         }
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Searching("best keyboards"))
-                emit(ActivityEvent.Visiting("https://a.example"))
-                emit(ActivityEvent.Visiting("https://b.example"))
-                emit(LoopEvent.ToolStarted("web_search", JSONObject()))
-                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject().put("results", results))))
-                emit(LoopEvent.ToolStarted("visit", JSONObject()))
-                emit(LoopEvent.ToolFinished(ToolResult(true, JSONObject())))
-                emit(ActivityEvent.VisitFailed("https://bad.example", "HTTP 403"))
-                emit(LoopEvent.Done(2))
-                "Best options"
-            }
+        val searchTool = TestTool("web_search") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("best keyboards"))
+            ToolResult(true, JSONObject().put("results", results))
         }
+        val visitTool = TestTool("visit") { _, ctx ->
+            ctx.emit(ActivityEvent.Visiting("https://a.example"))
+            ctx.emit(ActivityEvent.Visiting("https://b.example"))
+            ctx.emit(ActivityEvent.VisitFailed("https://bad.example", "HTTP 403"))
+            ctx.cache.put(ExtractedPage("", "https://a.example", "A", "A", emptyList()))
+            ctx.cache.put(ExtractedPage("", "https://b.example", "B", "B", emptyList()))
+            ToolResult(true, JSONObject())
+        }
+        val vm = viewModel(
+            model = ScriptedModel(
+                ScriptedModel.Step.Tool("web_search", JSONObject().put("query", "best keyboards"), id = "call_1"),
+                ScriptedModel.Step.Tool("visit", JSONObject().put("url", "https://a.example"), id = "call_2"),
+                ScriptedModel.Step.Answer("Best options"),
+            ),
+            toolFactory = { _, _ -> listOf(searchTool, visitTool) },
+        )
         vm.send("find keyboards")
         content(vm)
 
@@ -210,12 +235,14 @@ class ChatScreenTest {
 
     @Test
     fun `running feed shows a live timer`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Searching("best keyboards"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("best keyboards"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.send("find keyboards")
         content(vm)
 
@@ -231,7 +258,7 @@ class ChatScreenTest {
             store.saveMessage(chat, "user", "question $index")
             store.saveMessage(chat, "assistant", "answer $index")
         }
-        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store)
         vm.open(chat)
         content(vm)
 
@@ -247,12 +274,15 @@ class ChatScreenTest {
             store.saveMessage(chat, "user", "question $index")
             store.saveMessage(chat, "assistant", "answer $index")
         }
-        val vm = viewModel(store) { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Searching("follow me"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Searching("follow me"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            store = store,
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.open(chat)
         content(vm)
 
@@ -269,7 +299,7 @@ class ChatScreenTest {
         val lines = (1..40).joinToString("\n\n") { "Line $it" }
         store.saveMessage(chat, "user", "question")
         store.saveMessage(chat, "assistant", lines)
-        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store)
         vm.open(chat)
         content(vm)
 
@@ -284,13 +314,16 @@ class ChatScreenTest {
         store.saveMessage(chat, "user", "question")
         store.saveMessage(chat, "assistant", lines)
         val gate = CompletableDeferred<Unit>()
-        val vm = viewModel(store) { _ ->
-            AgentRunner { _, _, _, events ->
-                gate.await()
-                events(ActivityEvent.Searching("noise"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            gate.await()
+            ctx.emit(ActivityEvent.Searching("noise"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            store = store,
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.open(chat)
         content(vm)
         vm.send("follow up")
@@ -328,12 +361,11 @@ class ChatScreenTest {
 
     @Test
     fun `running hides streamed text and shows typing animation without description`() {
-        val vm = viewModel { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(LoopEvent.AnswerDelta("Draft answer"))
-                awaitCancellation()
-            }
+        val model = LambdaChatModel { _, onEvent ->
+            onEvent(StreamEvent.TextDelta("Draft answer"))
+            awaitCancellation()
         }
+        val vm = viewModel(model = model)
         vm.send("question")
         content(vm)
 
@@ -360,12 +392,15 @@ class ChatScreenTest {
     fun `stuck card taps assist`() {
         val assist = FakeAssist()
         var opened = 0
-        val vm = viewModel(assist = assist) { _ ->
-            AgentRunner { _, _, _, emit ->
-                emit(ActivityEvent.Stuck("https://cf.example"))
-                awaitCancellation()
-            }
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Stuck("https://cf.example"))
+            awaitCancellation()
         }
+        val vm = viewModel(
+            assist = assist,
+            model = ScriptedModel(ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1")),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
         vm.send("open the page")
         content(vm, onAssist = { opened++ })
 
@@ -378,24 +413,24 @@ class ChatScreenTest {
 
     @Test
     fun `composer send invokes the view model with the prompt`() {
-        val turns = mutableListOf<ChatMessage>()
-        val vm = viewModel { _ ->
-            AgentRunner { _, turn, _, _ ->
-                turns += turn
-                "ok"
-            }
-        }
+        val model = ScriptedModel(ScriptedModel.Step.Answer("ok"))
+        val vm = viewModel(model = model)
         content(vm)
 
         compose.onNodeWithContentDescription("Message").performTextInput("find good keyboards")
         compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitForIdle()
 
-        assertEquals(listOf("find good keyboards"), turns.map { it.content })
+        assertEquals(
+            listOf("find good keyboards"),
+            model.requests.map { it.messages.last().content },
+        )
     }
 
     @Test
     fun `stop shows the filled square and hides send`() {
-        val vm = viewModel { _ -> AgentRunner { _, _, _, _ -> awaitCancellation() } }
+        val model = LambdaChatModel { _, _ -> awaitCancellation() }
+        val vm = viewModel(model = model)
         vm.send("go")
         content(vm)
 
@@ -410,7 +445,7 @@ class ChatScreenTest {
         val chat = store.newChat()
         store.saveMessage(chat, "user", "Compare keyboards")
         store.saveMessage(chat, "assistant", "Best options")
-        val vm = viewModel(store) { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel(store, model = ScriptedModel(ScriptedModel.Step.Answer("ok")))
         vm.open(chat)
         content(vm)
 
@@ -450,7 +485,7 @@ class ChatScreenTest {
 
     @Test
     fun `new chat clears an unsent composer draft`() {
-        val vm = viewModel { AgentRunner { _, _, _, _ -> "ok" } }
+        val vm = viewModel(model = ScriptedModel(ScriptedModel.Step.Answer("ok")))
         content(vm, onNewChat = { vm.newChat() })
 
         compose.onNodeWithContentDescription("Message").performTextInput("unsent draft")
@@ -468,7 +503,7 @@ class ChatScreenTest {
     fun `header buttons invoke callbacks`() {
         var backs = 0
         var newChats = 0
-        val vm = viewModel { AgentRunner { _, _, _, _ -> "unused" } }
+        val vm = viewModel()
         content(vm, onBack = { backs++ }, onNewChat = { newChats++ })
 
         compose.onNodeWithContentDescription("Back").performClick()
@@ -516,13 +551,8 @@ class ChatScreenTest {
         val image = File(app.filesDir, "history-${System.nanoTime()}.jpg")
         image.writeBytes(byteArrayOf(1, 2, 3))
         store.saveMessage(chat, "user", "earlier photo", image.absolutePath, "image/jpeg")
-        val turns = mutableListOf<ChatMessage>()
-        val vm = viewModel(store = store) { _ ->
-            AgentRunner { _, turn, _, _ ->
-                turns += turn
-                "ok"
-            }
-        }
+        val model = ScriptedModel(ScriptedModel.Step.Answer("ok"))
+        val vm = viewModel(store = store, model = model)
         vm.open(chat)
         vm.setModel("deepseek-v4-flash")
         content(vm)
@@ -531,10 +561,14 @@ class ChatScreenTest {
         compose.onNodeWithContentDescription("Send").performClick()
 
         compose.onNodeWithText("Send anyway?", substring = true).assertIsDisplayed()
-        assertTrue("nothing sent before the heads-up", turns.isEmpty())
+        assertTrue("nothing sent before the heads-up", model.requests.isEmpty())
 
         compose.onNodeWithText("Send").performClick()
-        assertEquals(listOf("what is this?"), turns.map { it.content })
+        compose.waitForIdle()
+        assertEquals(
+            listOf("what is this?"),
+            model.requests.map { it.messages.last().content },
+        )
     }
 
     @Test
@@ -544,9 +578,7 @@ class ChatScreenTest {
         store.saveMessage(stuckChat, "user", "stuck page")
         val assist = FakeAssist()
         var opened = 0
-        val vm = viewModel(store = store, assist = assist) {
-            AgentRunner { _, _, _, _ -> "unused" }
-        }
+        val vm = viewModel(store = store, assist = assist)
         vm.open(stuckChat)
         assist.push(AssistRequest("https://cf.example"))
         vm.open(store.newChat())
@@ -561,7 +593,7 @@ class ChatScreenTest {
 
     @Test
     fun `long drafts scroll inside the composer and keep Send visible`() {
-        val vm = viewModel { AgentRunner { _, _, _, _ -> "ok" } }
+        val vm = viewModel()
         content(vm)
 
         compose.onNodeWithContentDescription("Message")
