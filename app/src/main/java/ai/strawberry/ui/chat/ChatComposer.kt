@@ -53,6 +53,7 @@ internal fun Composer(
     modelId: String,
     onModel: (String) -> Unit,
     showModelPicker: Boolean = true,
+    placeholder: String = "Ask Strawberry…",
     isRunning: Boolean,
     canSend: Boolean,
     onSend: () -> Unit,
@@ -129,7 +130,7 @@ internal fun Composer(
                 Box {
                     if (text.isEmpty()) {
                         Text(
-                            text = "Ask Strawberry to find something…",
+                            text = placeholder,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                         )

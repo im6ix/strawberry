@@ -1,10 +1,13 @@
 package ai.strawberry.ui.chat
 
-import ai.strawberry.agent.Capability
+import ai.strawberry.agent.ActivityEvent
+import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.StoredMessage
+import ai.strawberry.ui.common.AgentVisual
+import ai.strawberry.ui.components.AgentAvatar
 import ai.strawberry.ui.markdown.MarkdownText
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -16,9 +19,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -57,26 +62,49 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /** One completed assistant answer, rendered as Markdown inside a left-aligned bubble. */
 @Composable
-internal fun AssistantMessageRow(content: String, speaker: String? = null) {
+internal fun AssistantMessageRow(
+    content: String,
+    speaker: String? = null,
+    speakerVisual: AgentVisual? = null,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
     ) {
         Column {
             if (!speaker.isNullOrBlank()) {
-                Text(
-                    text = speaker,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier
+                        .padding(start = 4.dp, bottom = 6.dp)
+                        .testTag("speaker-label"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (speakerVisual != null) {
+                        AgentAvatar(
+                            emoji = speakerVisual.emoji,
+                            color = speakerVisual.color,
+                            name = speakerVisual.name,
+                            avatarPath = speakerVisual.avatarPath,
+                            size = 22.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = speaker,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Surface(
                 modifier = Modifier
@@ -94,18 +122,46 @@ internal fun AssistantMessageRow(content: String, speaker: String? = null) {
     }
 }
 
-
-/** Inline approval card with fixed option buttons; answered/expired cards stay in place. */
+/** Inline approval card with fixed options; answered/expired/cancelled cards stay in place. */
 @Composable
 internal fun ApprovalCard(
     approval: Approval,
     speaker: String,
     highlighted: Boolean = false,
+    speakerVisual: AgentVisual? = null,
     onOption: (String) -> Unit,
 ) {
     val proposal = remember(approval.id, approval.capability, approval.payload) {
-        if (approval.capability == Capability.SPAWN_AGENT.key) SpawnProposal.fromJson(approval.payload) else null
+        if (approval.capability == ai.strawberry.agent.Capability.SPAWN_AGENT.key) {
+            SpawnProposal.fromJson(approval.payload)
+        } else {
+            null
+        }
     }
+    val statusLabel = when (approval.status) {
+        ApprovalStatus.PENDING -> "Pending"
+        ApprovalStatus.ANSWERED -> "Answered"
+        ApprovalStatus.EXPIRED -> "Expired"
+        ApprovalStatus.CANCELLED -> "Cancelled"
+    }
+    val kindLabel = when {
+        approval.kind == ai.strawberry.store.ApprovalKind.ASK_USER -> "Question"
+        approval.capability == ai.strawberry.agent.Capability.SPAWN_AGENT.key -> "New agent"
+        else -> "Permission"
+    }
+    val accent = when (approval.status) {
+        ApprovalStatus.PENDING -> MaterialTheme.colorScheme.primary
+        ApprovalStatus.ANSWERED -> MaterialTheme.colorScheme.tertiary
+        ApprovalStatus.EXPIRED, ApprovalStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val borderColor = when (approval.status) {
+        ApprovalStatus.PENDING -> MaterialTheme.colorScheme.primary.copy(
+            alpha = if (highlighted) 1f else 0.5f,
+        )
+        ApprovalStatus.ANSWERED -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+        ApprovalStatus.EXPIRED, ApprovalStatus.CANCELLED -> MaterialTheme.colorScheme.outlineVariant
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start,
@@ -116,67 +172,155 @@ internal fun ApprovalCard(
                 .testTag("approval-card"),
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = androidx.compose.foundation.BorderStroke(
-                if (highlighted) 2.dp else 1.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = if (highlighted) 1f else 0.45f),
+            border = BorderStroke(
+                if (highlighted && approval.status == ApprovalStatus.PENDING) 2.dp else 1.dp,
+                borderColor,
             ),
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                if (speaker.isNotBlank()) {
-                    Text(
-                        text = speaker,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (speakerVisual != null) {
+                        AgentAvatar(
+                            emoji = speakerVisual.emoji,
+                            color = speakerVisual.color,
+                            name = speakerVisual.name,
+                            avatarPath = speakerVisual.avatarPath,
+                            size = 30.dp,
+                        )
+                        Spacer(Modifier.width(9.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        if (speaker.isNotBlank()) {
+                            Text(
+                                text = speaker,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = kindLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    StatusBadge(label = statusLabel, color = accent, pending = approval.status == ApprovalStatus.PENDING)
                 }
+                Spacer(Modifier.height(9.dp))
                 Text(
                     text = approval.question,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (approval.status == ApprovalStatus.PENDING) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
                 if (proposal != null) {
                     Spacer(Modifier.height(10.dp))
                     SpawnProposalDetails(proposal)
                 }
-                Spacer(Modifier.height(8.dp))
                 when (approval.status) {
                     ApprovalStatus.PENDING -> {
+                        Spacer(Modifier.height(10.dp))
                         approval.options.forEach { option ->
-                            TextButton(
+                            ApprovalOptionButton(
+                                label = option,
+                                muted = option == Approval.OPTION_CANCEL,
                                 onClick = { onOption(option) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = option,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (option == ai.strawberry.store.Approval.OPTION_CANCEL) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                )
-                            }
+                            )
+                            Spacer(Modifier.height(6.dp))
                         }
                     }
-                    ApprovalStatus.ANSWERED -> Text(
-                        text = "Answered: ${approval.answer.orEmpty()}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    ApprovalStatus.CANCELLED -> Text(
-                        text = "Cancelled",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ApprovalStatus.EXPIRED -> Text(
-                        text = "Expired",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    ApprovalStatus.ANSWERED -> {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Answered: ${approval.answer.orEmpty()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    ApprovalStatus.CANCELLED -> {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "No action was taken.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ApprovalStatus.EXPIRED -> {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "No longer waiting. Ask again if still needed.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusBadge(label: String, color: androidx.compose.ui.graphics.Color, pending: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = if (pending) 0.16f else 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = if (pending) 0.55f else 0.3f)),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (pending) color else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ApprovalOptionButton(
+    label: String,
+    muted: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    val baseBorder = if (muted) {
+        MaterialTheme.colorScheme.outlineVariant
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { role = Role.Button },
+        shape = shape,
+        color = if (muted) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            if (focused) MaterialTheme.colorScheme.primary else baseBorder,
+        ),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (muted) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -188,25 +332,27 @@ private fun SpawnProposalDetails(proposal: SpawnProposal) {
             .testTag("spawn-proposal"),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = proposal.avatarEmoji,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+            AgentAvatar(
+                emoji = proposal.avatarEmoji,
+                color = proposal.avatarColor,
+                name = proposal.name,
+                size = 38.dp,
             )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = proposal.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = proposal.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = proposal.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = proposal.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = "Private instructions",
             style = MaterialTheme.typography.labelSmall,
@@ -447,4 +593,3 @@ private fun MenuItem(glyph: String, label: String, onClick: () -> Unit) {
         onClick = onClick,
     )
 }
-

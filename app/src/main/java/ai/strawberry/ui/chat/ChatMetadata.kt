@@ -83,6 +83,22 @@ internal class ThreadMetadata(
         agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel()
 }
 
+internal fun ChatUiState.withMeta(meta: ThreadMeta): ChatUiState = copy(
+    agentId = meta.agentId,
+    agentName = meta.agentName,
+    agentEmoji = meta.agentEmoji,
+    agentColor = meta.agentColor,
+    agentAvatarPath = meta.agentAvatarPath,
+    threadTitle = meta.threadTitle,
+    isGroup = meta.isGroup,
+    groupMemberNames = meta.groupMemberNames,
+    groupMembers = meta.groupMembers,
+    modelId = meta.modelId,
+    memberModelIds = meta.memberModelIds,
+    speakerNames = meta.speakerNames,
+    speakerVisuals = meta.speakerVisuals,
+)
+
 internal fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiState = when (event) {
     is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
     // Any text streamed before a tool call is preamble, not the final answer; clear it

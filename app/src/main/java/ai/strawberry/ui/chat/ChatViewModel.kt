@@ -168,23 +168,13 @@ class ChatViewModel(
         val transcript = store.messages(threadId)
         val approvals = approvalsFor(threadId)
         _state.update { current ->
-            current.copy(
+            current.withMeta(meta).copy(
                 transcript = transcript,
                 approvals = approvals,
                 focusedApprovalId = current.focusedApprovalId?.takeIf { id ->
                     transcript.any { it.approvalId == id } &&
                         approvals.any { it.id == id && it.status == ApprovalStatus.PENDING }
                 },
-                speakerNames = meta.speakerNames,
-                agentId = meta.agentId,
-                agentName = meta.agentName,
-                agentEmoji = meta.agentEmoji,
-                agentColor = meta.agentColor,
-                threadTitle = meta.threadTitle,
-                isGroup = meta.isGroup,
-                groupMemberNames = meta.groupMemberNames,
-                modelId = meta.modelId,
-                memberModelIds = meta.memberModelIds,
             )
         }
     }
@@ -211,9 +201,12 @@ class ChatViewModel(
                         agentName = "",
                         agentEmoji = "",
                         agentColor = "",
+                        agentAvatarPath = "",
                         threadTitle = "",
                         isGroup = false,
                         groupMemberNames = emptyList(),
+                        groupMembers = emptyList(),
+                        speakerVisuals = emptyMap(),
                         memberModelIds = emptyList(),
                         isRunning = foreground,
                         runStartedAt = if (foreground) {
@@ -242,14 +235,11 @@ class ChatViewModel(
         if (this.chatId == chatId) {
             _state.update { current ->
                 val running = foreground || spawned != null || current.isRunning
-                current.copy(
+                current.withMeta(meta).copy(
                     transcript = store.messages(chatId),
                     approvals = approvals,
                     focusedApprovalId = focusedApprovalId,
                     approvalFocusRequest = focusRequest,
-                    modelId = meta.modelId,
-                    memberModelIds = meta.memberModelIds,
-                    speakerNames = meta.speakerNames,
                     isRunning = running,
                     runStartedAt = spawned?.startedAt ?: when {
                         foreground -> foregroundRunStartedAt.takeIf { it > 0L } ?: current.runStartedAt
@@ -270,7 +260,7 @@ class ChatViewModel(
             0L
         }
         _state.update {
-            it.copy(
+            it.withMeta(meta).copy(
                 chatId = chatId,
                 transcript = store.messages(chatId),
                 approvals = approvals,
@@ -280,16 +270,6 @@ class ChatViewModel(
                 feed = spawned?.feed ?: emptyList(),
                 interactUrl = spawned?.interactUrl,
                 pendingNewAgent = false,
-                agentId = meta.agentId,
-                agentName = meta.agentName,
-                agentEmoji = meta.agentEmoji,
-                agentColor = meta.agentColor,
-                threadTitle = meta.threadTitle,
-                isGroup = meta.isGroup,
-                groupMemberNames = meta.groupMemberNames,
-                modelId = meta.modelId,
-                memberModelIds = meta.memberModelIds,
-                speakerNames = meta.speakerNames,
                 isRunning = foreground || spawned != null,
                 runStartedAt = startedAt,
             )
@@ -328,9 +308,12 @@ class ChatViewModel(
                 agentName = "",
                 agentEmoji = "",
                 agentColor = "",
+                agentAvatarPath = "",
                 threadTitle = "",
                 isGroup = false,
                 groupMemberNames = emptyList(),
+                groupMembers = emptyList(),
+                speakerVisuals = emptyMap(),
                 isRunning = foreground,
                 runStartedAt = startedAt,
             )
@@ -363,9 +346,12 @@ class ChatViewModel(
                 agentName = "",
                 agentEmoji = "",
                 agentColor = "",
+                agentAvatarPath = "",
                 threadTitle = "",
                 isGroup = false,
                 groupMemberNames = emptyList(),
+                groupMembers = emptyList(),
+                speakerVisuals = emptyMap(),
                 isRunning = foreground,
                 runStartedAt = startedAt,
             )
@@ -431,10 +417,12 @@ class ChatViewModel(
         pendingModelOverride = null
         store.clearAll()
         _state.update {
+            val emptyMeta = metadata.forThread(null)
             ChatUiState(
                 modelId = it.modelId,
                 memberModelIds = emptyList(),
-                speakerNames = metadata.forThread(null).speakerNames,
+                speakerNames = emptyMeta.speakerNames,
+                speakerVisuals = emptyMeta.speakerVisuals,
                 focusedApprovalId = null,
             )
         }
@@ -611,19 +599,9 @@ class ChatViewModel(
                         chatId = main.id
                         val meta = metadata.forThread(main)
                         _state.update {
-                            it.copy(
+                            it.withMeta(meta).copy(
                                 chatId = main.id,
                                 pendingNewAgent = false,
-                                agentId = meta.agentId,
-                                agentName = meta.agentName,
-                                agentEmoji = meta.agentEmoji,
-                                agentColor = meta.agentColor,
-                                threadTitle = meta.threadTitle,
-                                isGroup = false,
-                                groupMemberNames = emptyList(),
-                                modelId = meta.modelId,
-                                memberModelIds = meta.memberModelIds,
-                                speakerNames = meta.speakerNames,
                                 transcript = emptyList(),
                             )
                         }
@@ -640,19 +618,9 @@ class ChatViewModel(
                     val meta = metadata.forThread(store.thread(chat))
                     if (generation == runGeneration) {
                         _state.update {
-                            it.copy(
+                            it.withMeta(meta).copy(
                                 chatId = chat,
                                 pendingNewAgent = false,
-                                agentId = meta.agentId,
-                                agentName = meta.agentName,
-                                agentEmoji = meta.agentEmoji,
-                                agentColor = meta.agentColor,
-                                threadTitle = meta.threadTitle,
-                                isGroup = meta.isGroup,
-                                groupMemberNames = meta.groupMemberNames,
-                                modelId = meta.modelId,
-                                memberModelIds = meta.memberModelIds,
-                                speakerNames = meta.speakerNames,
                             )
                         }
                     }
@@ -661,12 +629,12 @@ class ChatViewModel(
                 val chat = targetChat
                 store.saveMessage(chat, "user", prompt, first?.path, first?.mime)
                 if (generation == runGeneration) {
+                    val meta = metadata.forThread(store.thread(chat))
                     _state.update {
-                        it.copy(
+                        it.withMeta(meta).copy(
                             chatId = chat,
                             transcript = store.messages(chat),
                             approvals = approvalsFor(chat),
-                            speakerNames = metadata.forThread(store.thread(chat)).speakerNames,
                         )
                     }
                 }
@@ -695,22 +663,12 @@ class ChatViewModel(
                         val running = runningForCurrentChat(hasPending)
                         val startedAt = startedAtForCurrentChat(current, hasPending)
                         if (chatId == chat) {
-                            current.copy(
+                            current.withMeta(meta).copy(
                                 isRunning = running,
                                 runStartedAt = startedAt,
                                 answer = answer,
                                 transcript = store.messages(chat),
                                 approvals = approvalsFor(chat),
-                                speakerNames = meta.speakerNames,
-                                agentId = meta.agentId,
-                                agentName = meta.agentName,
-                                agentEmoji = meta.agentEmoji,
-                                agentColor = meta.agentColor,
-                                threadTitle = meta.threadTitle,
-                                isGroup = meta.isGroup,
-                                groupMemberNames = meta.groupMemberNames,
-                                modelId = meta.modelId,
-                                memberModelIds = meta.memberModelIds,
                             )
                         } else {
                             current.copy(
@@ -832,7 +790,7 @@ class ChatViewModel(
                             } else {
                                 0L
                             }
-                            current.copy(
+                            current.withMeta(meta).copy(
                                 feed = if (failure != null) {
                                     handle.feed + FeedItem.Failed(failure)
                                 } else {
@@ -841,16 +799,6 @@ class ChatViewModel(
                                 answer = finalAnswer ?: handle.answer,
                                 transcript = transcript,
                                 approvals = approvals,
-                                speakerNames = meta.speakerNames,
-                                agentId = meta.agentId,
-                                agentName = meta.agentName,
-                                agentEmoji = meta.agentEmoji,
-                                agentColor = meta.agentColor,
-                                threadTitle = meta.threadTitle,
-                                isGroup = meta.isGroup,
-                                groupMemberNames = meta.groupMemberNames,
-                                modelId = meta.modelId,
-                                memberModelIds = meta.memberModelIds,
                                 isRunning = running,
                                 runStartedAt = startedAt,
                             )
@@ -935,6 +883,7 @@ class ChatViewModel(
                     val completedAnswer = (result as? ApprovalResult.Completed)?.answer.orEmpty()
                     val hasPending = pendingContinuations.isNotEmpty()
                     if (wasCurrent && !hasPending) foregroundRunStartedAt = 0L
+                    val meta = metadata.forThread(store.thread(targetThread))
                     _state.update { current ->
                         val running = runningForCurrentChat(hasPending)
                         val startedAt = startedAtForCurrentChat(current, hasPending)
@@ -944,7 +893,7 @@ class ChatViewModel(
                                 runStartedAt = startedAt,
                             )
                         } else {
-                            current.copy(
+                            current.withMeta(meta).copy(
                                 isRunning = running,
                                 runStartedAt = startedAt,
                                 answer = completedAnswer,

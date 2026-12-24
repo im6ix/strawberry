@@ -2,10 +2,12 @@ package ai.strawberry.ui.chat
 
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.StoredMessage
+import ai.strawberry.ui.common.AgentVisual
 import ai.strawberry.ui.common.ImageStore
 import ai.strawberry.ui.common.hostOf
+import ai.strawberry.ui.components.AgentAvatar
 import ai.strawberry.ui.components.CircleIconButton
-import ai.strawberry.ui.components.ScreenHeader
+import ai.strawberry.ui.components.GroupAvatar
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,8 +15,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,10 +54,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +101,7 @@ fun ChatScreen(
     onAssist: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
     onOpenBrowser: () -> Unit = {},
+    onManage: () -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
     var composerText by rememberSaveable { mutableStateOf("") }
@@ -220,26 +227,39 @@ fun ChatScreen(
             headerTitle == "Chat" -> null
             else -> "Chat"
         }
-        ScreenHeader(title = headerTitle, onBack = onBack, subtitle = headerSubtitle) {
-            CircleIconButton(
-                glyph = "◎",
-                description = "Open browser",
-                onClick = onOpenBrowser,
+        ChatHeader(
+            title = headerTitle,
+            subtitle = headerSubtitle,
+            pendingNewAgent = state.pendingNewAgent,
+            isGroup = state.isGroup,
+            agentName = state.agentName,
+            agentEmoji = state.agentEmoji,
+            agentColor = state.agentColor,
+            agentAvatarPath = state.agentAvatarPath,
+            groupMembers = state.groupMembers,
+            onBack = onBack,
+            onManage = onManage,
+            onOpenBrowser = onOpenBrowser,
+            onNewChat = {
+                composerText = ""
+                attachment = null
+                pendingDelete = null
+                visionPrompt = null
+                onNewChat()
+            },
+        )
+        if (state.isGroup && state.groupMemberNames.isNotEmpty()) {
+            Text(
+                text = "Members: ${state.groupMemberNames.joinToString(" · ")}",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 8.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (!state.isGroup && !state.pendingNewAgent) {
-                Spacer(Modifier.width(8.dp))
-                CircleIconButton(
-                    glyph = "+",
-                    description = "New chat",
-                    onClick = {
-                        composerText = ""
-                        attachment = null
-                        pendingDelete = null
-                        visionPrompt = null
-                        onNewChat()
-                    },
-                )
-            }
         }
 
         // A pending hand-off can outlive the chat that raised it; keep a way back to Assist.
@@ -268,7 +288,7 @@ fun ChatScreen(
                 .filter { it.role == "assistant" && it.senderAgentId != null }
                 .mapNotNull { it.senderAgentId }
                 .distinct()
-            val showSpeakerLabels = assistantSpeakers.size > 1
+            val showSpeakerLabels = state.isGroup || assistantSpeakers.size > 1
             items(rows, key = { it.index }) { indexed ->
                 val message = indexed.value
                 when (message.role) {
@@ -287,22 +307,27 @@ fun ChatScreen(
                             state.approvals.firstOrNull { it.id == id }
                         }
                         if (approval != null) {
+                            val visual = state.speakerVisuals[approval.requestingAgentId]
                             ApprovalCard(
                                 approval = approval,
                                 speaker = state.speakerNames[approval.requestingAgentId]
+                                    ?: visual?.name
                                     ?: "Agent ${approval.requestingAgentId}",
                                 highlighted = state.focusedApprovalId == approval.id,
+                                speakerVisual = visual,
                                 onOption = { option -> vm.answerApproval(approval.id, option) },
                             )
                         }
                     }
                     else -> {
+                        val visual = message.senderAgentId?.let { state.speakerVisuals[it] }
                         val speaker = message.senderAgentId?.let { id ->
-                            state.speakerNames[id] ?: "Agent $id"
+                            state.speakerNames[id] ?: visual?.name ?: "Agent $id"
                         }
                         AssistantMessageRow(
                             content = message.content,
                             speaker = if (showSpeakerLabels) speaker else null,
+                            speakerVisual = if (showSpeakerLabels) visual else null,
                         )
                     }
                 }
@@ -361,6 +386,13 @@ fun ChatScreen(
             modelId = state.modelId,
             onModel = vm::setModel,
             showModelPicker = !state.isGroup,
+            placeholder = when {
+                state.pendingNewAgent -> "Describe the agent you want…"
+                state.isGroup -> "Message the group…"
+                state.agentName.isNotBlank() && state.agentName != "Strawberry" ->
+                    "Message ${state.agentName}…"
+                else -> "Ask Strawberry…"
+            },
             isRunning = state.isRunning,
             canSend = composerText.isNotBlank(),
             onSend = ::requestSend,
@@ -424,6 +456,110 @@ fun ChatScreen(
             },
             containerColor = MaterialTheme.colorScheme.surface,
         )
+    }
+}
+
+@Composable
+private fun ChatHeader(
+    title: String,
+    subtitle: String?,
+    pendingNewAgent: Boolean,
+    isGroup: Boolean,
+    agentName: String,
+    agentEmoji: String,
+    agentColor: String,
+    agentAvatarPath: String,
+    groupMembers: List<AgentVisual>,
+    onBack: () -> Unit,
+    onManage: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onNewChat: () -> Unit,
+) {
+    val canManage = !pendingNewAgent && (isGroup || agentName.isNotBlank())
+    val manageDescription = if (isGroup) "Manage group: $title" else "Open agent: $agentName"
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .padding(horizontal = 12.dp),
+    ) {
+        CircleIconButton(
+            glyph = "‹",
+            description = "Back",
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(start = 44.dp, end = if (isGroup || pendingNewAgent) 52.dp else 96.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (canManage) {
+                        Modifier
+                            .clickable(role = Role.Button, onClick = onManage)
+                            .semantics { contentDescription = manageDescription }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!pendingNewAgent) {
+                if (isGroup) {
+                    GroupAvatar(
+                        title = title,
+                        memberEmojis = groupMembers.map { it.emoji },
+                        size = 32.dp,
+                    )
+                } else if (agentName.isNotBlank()) {
+                    AgentAvatar(
+                        emoji = agentEmoji,
+                        color = agentColor,
+                        name = agentName,
+                        avatarPath = agentAvatarPath,
+                        size = 32.dp,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircleIconButton(
+                glyph = "◎",
+                description = "Open browser",
+                onClick = onOpenBrowser,
+            )
+            if (!isGroup && !pendingNewAgent) {
+                Spacer(Modifier.width(8.dp))
+                CircleIconButton(
+                    glyph = "+",
+                    description = "New chat",
+                    onClick = onNewChat,
+                )
+            }
+        }
     }
 }
 

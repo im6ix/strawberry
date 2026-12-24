@@ -59,12 +59,13 @@ internal fun AgentAvatar(
         modifier
             .size(size)
             .clip(shape)
+            .testTag("agent-avatar")
             .semantics { this.contentDescription = contentDescription }
     } else {
         modifier
             .size(size)
             .clip(shape)
-            .clearAndSetSemantics {}
+            .testTag("agent-avatar")
     }
     Box(
         modifier = accessible
@@ -76,8 +77,7 @@ internal fun AgentAvatar(
                 } else {
                     Modifier
                 },
-            )
-            .testTag("agent-avatar"),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
