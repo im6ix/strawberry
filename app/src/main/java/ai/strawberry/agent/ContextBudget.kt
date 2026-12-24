@@ -19,6 +19,9 @@ object ContextBudget {
     /** Rough target share of the usable budget kept verbatim after compaction. */
     const val VERBATIM_TARGET_FRACTION = 0.28
 
+    /** Bounded share of the usable input window reserved for injected memory. */
+    const val MEMORY_BUDGET_FRACTION = 0.12
+
     /** Per-image cost used when a current-turn image is sent as base64. */
     const val IMAGE_TOKENS = 1_000
 
@@ -148,6 +151,10 @@ object ContextBudget {
 
     fun verbatimTarget(usableTokens: Int): Int =
         floor(usableTokens * VERBATIM_TARGET_FRACTION).toInt().coerceAtLeast(1)
+
+    /** Injected memory can never consume more than its bounded share of the usable window. */
+    fun memoryTokenLimit(usableTokens: Int): Int =
+        floor(usableTokens * MEMORY_BUDGET_FRACTION).toInt().coerceAtLeast(1)
 
     fun toolResultTokenLimit(usableTokens: Int): Int =
         (usableTokens * 0.25).toInt().coerceAtLeast(MIN_TOOL_RESULT_TOKENS)

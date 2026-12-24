@@ -154,7 +154,8 @@ class ChatStoreTest {
         }
 
         val store = ChatStore(app)
-        assertEquals(7, ConversationSchema.DB_VERSION)
+        assertEquals(8, ConversationSchema.DB_VERSION)
+        assertTrue(MemoryStore(app).sharedEntries().isEmpty())
         assertEquals("Pinned", store.thread(7)?.title)
         val hits = store.searchHistory(1, "comet")
         assertEquals(1, hits.size)

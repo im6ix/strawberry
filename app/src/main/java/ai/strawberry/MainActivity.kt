@@ -145,6 +145,8 @@ class MainActivity : ComponentActivity() {
                     chatEvents = container.chatEvents,
                     startSpawnedRun = chatViewModel::startSpawnedRun,
                 ),
+                memoryStore = container.memoryStore,
+                learningExtractor = container.learningNoteExtractor(client, defaultModel),
             )
         }
 

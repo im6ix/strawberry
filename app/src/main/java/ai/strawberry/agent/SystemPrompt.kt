@@ -74,6 +74,12 @@ ${guidance()}
         } else {
             ""
         }
+        val memoryGuidance = """Memory
+- You have a remember(scope, text) tool that writes durable memory immediately with no approval.
+- Use scope "shared" for general durable facts and preferences about the user (for example their favorite color, name, timezone, courses, or recurring habits). Shared memory is visible to every agent.
+- Use scope "agent" for job knowledge and rules specific to your own work (for example "Calendar: exams red, quizzes green" or a portal workflow). Your own memory is private to you and is never shown to other agents.
+- Remember only durable facts and rules, never transient chatter or one-off results. Keep entries short and standalone.
+- Your shared memory and your own memory are included in the Memory section of this prompt. If the user tells you something durable to remember, call remember right away."""
         val supervisorSpawning = if (agent.isSupervisor && delegationAvailable) {
             """- When the user describes an ongoing, recurring, or specialist need that no existing teammate covers (for example "this is my uni website, check it daily, send me a message and add what's important to my calendar"), recognize that it needs a dedicated specialist agent and call spawn_agent.
 - If a suitable agent already exists in the team directory, delegate the job to that agent in this chat with delegate instead of creating another agent.
@@ -103,6 +109,7 @@ $directory
 
 $delegation
 $recall
+$memoryGuidance
 $spawning
 
 ${guidance()}

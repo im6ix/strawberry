@@ -1,5 +1,7 @@
 package ai.strawberry.agent
 
+import ai.strawberry.memory.LearningNoteExtractor
+import ai.strawberry.memory.MemoryPrompt
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ModelCatalog
@@ -11,6 +13,7 @@ import ai.strawberry.store.ApprovalKind
 import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.CheckpointStatus
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.MemoryStore
 import ai.strawberry.store.StoredThreadMessage
 import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
@@ -66,6 +69,8 @@ class TurnChainRunner(
     private val approvalTtlMillis: () -> Long = { DEFAULT_APPROVAL_TTL_MS },
     private val onApprovalCreated: ((Approval) -> Unit)? = null,
     private val spawnStarter: (suspend (Agent, AgentThread, String) -> Unit)? = null,
+    private val memoryStore: MemoryStore = MemoryStore(store),
+    private val learningExtractor: LearningNoteExtractor? = null,
 ) {
 
     private val contextAssembler = ContextAssembler()
@@ -277,6 +282,7 @@ class TurnChainRunner(
                 val answer = loop.resume(snap.model, snap, action, emit, newMessages)
                 if (store.threadExists(thread.id)) {
                     store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+                    recordLearning(agent, thread.id, snap.turn.content, answer)
                 }
                 frames.removeAt(frames.lastIndex)
                 if (frames.isEmpty()) {
@@ -401,6 +407,7 @@ class TurnChainRunner(
         val tools = toolFactory(agent, thread, cache).toMutableList()
         if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
         if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
+        if (tools.none { it.name == RememberTool.NAME }) tools += RememberTool(memoryStore, clock)
         if (tools.none { it.name == AskUserTool().name }) tools += AskUserTool()
         if (tools.none { it.name == SpawnAgentTool.NAME }) {
             tools += SpawnAgentTool(
@@ -474,6 +481,13 @@ class TurnChainRunner(
             now = clock.instant().atZone(zone),
         )
         val summaryState = store.threadSummary(thread.id)
+        val memoryPrompt = MemoryPrompt.format(
+            shared = memoryStore.sharedEntries().map { it.text },
+            own = memoryStore.agentEntries(agent.id).map { it.text },
+            maxTokens = ContextBudget.memoryTokenLimit(
+                ContextBudget.usableWindow(ModelCatalog.contextWindow(model)),
+            ),
+        )
         val assembled = contextAssembler.assemble(
             agentId = agent.id,
             speakerNames = names,
@@ -485,6 +499,7 @@ class TurnChainRunner(
             historyMessages = historyMessages,
             turnText = turnText,
             turnImages = images,
+            memoryPrompt = memoryPrompt,
         )
         val runInfo = runInfoFor(agent, depth, thread, chain, turnCounter, emit)
             .copy(modelId = model)
@@ -500,8 +515,33 @@ class TurnChainRunner(
         val answer = loop.run(model, assembled.turn, assembled.history, emit)
         if (store.threadExists(thread.id)) {
             store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+            recordLearning(agent, thread.id, turnText, answer)
         }
         return answer
+    }
+
+    private suspend fun recordLearning(
+        agent: Agent,
+        threadId: Long,
+        turnText: String,
+        answer: String,
+    ) {
+        val extractor = learningExtractor ?: return
+        val transcript = buildString {
+            append("User: ")
+            append(turnText.trim())
+            append("\n")
+            append(agent.name)
+            append(": ")
+            append(answer.trim())
+        }
+        try {
+            extractor.extractAndStore(agent, threadId, transcript)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Learning extraction is best-effort and never fails the user's run.
+        }
     }
 
     private fun park(

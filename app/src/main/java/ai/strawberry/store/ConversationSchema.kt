@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 internal object ConversationSchema {
     const val DB_NAME = "strawberry.db"
-    const val DB_VERSION = 7
+    const val DB_VERSION = 8
 
     const val STRAWBERRY_NAME = "Strawberry"
     const val STRAWBERRY_DESCRIPTION =
@@ -118,6 +118,30 @@ internal object ConversationSchema {
                 "capability TEXT NOT NULL, " +
                 "created_at INTEGER NOT NULL, " +
                 "UNIQUE(agent_id, capability))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS memories (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "scope TEXT NOT NULL, " +
+                "agent_id INTEGER, " +
+                "text TEXT NOT NULL, " +
+                "source TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, " +
+                "updated_at INTEGER NOT NULL)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, agent_id)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS learning_notes (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "agent_id INTEGER NOT NULL, " +
+                "thread_id INTEGER, " +
+                "text TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL, " +
+                "consumed_at INTEGER)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_learning_notes_pending " +
+                "ON learning_notes(consumed_at, agent_id, id)",
         )
         RecallIndex.ensure(db)
     }

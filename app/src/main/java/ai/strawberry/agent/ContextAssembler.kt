@@ -100,8 +100,22 @@ class ContextAssembler {
         historyMessages: List<StoredThreadMessage>,
         turnText: String,
         turnImages: List<String>,
+        memoryPrompt: String = "",
     ): AssembledContext {
         val usableTokens = ContextBudget.usableWindow(contextWindow)
+        val memoryBlock = if (memoryPrompt.isBlank()) {
+            ""
+        } else {
+            ContextBudget.clipText(
+                memoryPrompt.trim(),
+                ContextBudget.memoryTokenLimit(usableTokens),
+            ).trim()
+        }
+        val combinedBaseSystem = if (memoryBlock.isEmpty()) {
+            baseSystemPrompt
+        } else {
+            "${baseSystemPrompt.trimEnd()}\n\n$memoryBlock"
+        }
         val effectiveTools = ContextBudget.fitToolSchemas(
             toolSchemas,
             ContextBudget.toolSchemaTokenCap(usableTokens),
@@ -109,7 +123,7 @@ class ContextAssembler {
         val toolsTokens = ContextBudget.estimateToolSchemasTokens(effectiveTools)
 
         val requestedSystemTokens = ContextBudget.MESSAGE_OVERHEAD_TOKENS +
-            ContextBudget.estimateTextTokens(baseSystemPrompt)
+            ContextBudget.estimateTextTokens(combinedBaseSystem)
         val requestedTurn = ChatMessage("user", turnText, images = turnImages)
         val requestedTurnTokens = ContextBudget.estimateMessageTokens(requestedTurn)
         val budgetForSystemAndTurn = (usableTokens - toolsTokens).coerceAtLeast(0)
@@ -119,10 +133,10 @@ class ContextAssembler {
             budgetForSystemAndTurn,
         )
         val baseSystem = if (requestedSystemTokens <= systemBudget) {
-            baseSystemPrompt
+            combinedBaseSystem
         } else {
             ContextBudget.clipText(
-                baseSystemPrompt,
+                combinedBaseSystem,
                 (systemBudget - ContextBudget.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(0),
             )
         }

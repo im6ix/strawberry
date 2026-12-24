@@ -13,6 +13,7 @@ class StrawberryApp : Application(), Configuration.Provider {
         container = AppContainer(this)
         runCatching { container.approvalManager.expireOverdue() }
         container.scheduleApprovalCleanup()
+        container.scheduleMemorySweep()
     }
 
     override val workManagerConfiguration: Configuration

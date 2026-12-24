@@ -3,6 +3,7 @@ package ai.strawberry.schedule
 import ai.strawberry.AppPrefs
 import ai.strawberry.agent.AgentLoop
 import ai.strawberry.agent.AskUserTool
+import ai.strawberry.agent.ContextBudget
 import ai.strawberry.agent.BackgroundCheckpoint
 import ai.strawberry.agent.ChainCheckpoint
 import ai.strawberry.agent.ChainCheckpointCodec
@@ -11,6 +12,7 @@ import ai.strawberry.agent.LoopParkSignal
 import ai.strawberry.agent.LoopResume
 import ai.strawberry.agent.PageCache
 import ai.strawberry.agent.PolicyGate
+import ai.strawberry.agent.RememberTool
 import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.ScheduleRunContext
 import ai.strawberry.agent.SystemPrompt
@@ -24,15 +26,19 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
+import ai.strawberry.memory.LearningNoteExtractor
+import ai.strawberry.memory.MemoryPrompt
 import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.GoApiClient
+import ai.strawberry.net.ModelCatalog
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.MemoryStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleRecordObservationTool
@@ -72,9 +78,13 @@ class ProductionBackgroundAgentFactory(
         ai.strawberry.agent.TurnChainRunner.DEFAULT_APPROVAL_TTL_MS
     },
     private val onApprovalCreated: ((Approval) -> Unit)? = null,
+    private val memoryStore: MemoryStore? = null,
 ) : BackgroundAgentFactory {
 
     private val appContext = context.applicationContext
+    private val resolvedMemoryStore: MemoryStore? =
+        memoryStore ?: chatStore?.let { MemoryStore(it) }
+    private val extractLearnings: Boolean = memoryStore != null
 
     override fun create(schedule: Schedule, run: ScheduleRun, baseline: Observation?): BackgroundAgent {
         val apiKey = secure.apiKey().orEmpty()
@@ -82,7 +92,7 @@ class ProductionBackgroundAgentFactory(
 
         val engine = webEngineFactory()
         val cache = PageCache()
-        val registry = buildRegistry(schedule, cache, engine)
+        val registry = buildRegistry(schedule, cache, engine, resolvedMemoryStore)
         val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
         val owner = chatStore?.threadOwnerAgentId(schedule.chatId)
             ?: runCatching { agentStore?.strawberry()?.id }.getOrNull()
@@ -96,11 +106,12 @@ class ProductionBackgroundAgentFactory(
         // spawning stay disabled in the prompt. Scheduled-agent spawning is deferred to Phase 6's
         // background runtime rework (docs/superpowers/plans/2026-12-23-strawberry-multi-agent-phase-6-schedules-and-calendar.md),
         // which moves background runs onto the turn-chain runtime.
-        val prompt = if (agent != null) {
+        val basePrompt = if (agent != null) {
             SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
         } else {
             SystemPrompt.text(now)
         }
+        val prompt = withMemory(basePrompt, agent, resolvedMemoryStore, modelId)
         val loop = AgentLoop(
             client = client,
             registry = registry,
@@ -121,7 +132,9 @@ class ProductionBackgroundAgentFactory(
             private var closed = false
 
             override suspend fun run(prompt: String): String = try {
-                loop.run(modelId, ChatMessage("user", prompt), emptyList()) { }
+                val answer = loop.run(modelId, ChatMessage("user", prompt), emptyList()) { }
+                recordLearning(agent, schedule.chatId, prompt, answer, client, modelId)
+                answer
             } catch (signal: LoopParkSignal) {
                 val approval = parkSignal(
                     schedule = schedule,
@@ -164,7 +177,7 @@ class ProductionBackgroundAgentFactory(
         val engine = webEngineFactory()
         try {
             val cache = PageCache().also { it.restore(snapshot.cachePages) }
-            val registry = buildRegistry(schedule, cache, engine)
+            val registry = buildRegistry(schedule, cache, engine, resolvedMemoryStore)
             val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
             val agentId = snapshot.agentId ?: checkpoint.targetIds.firstOrNull() ?: approval.requestingAgentId
             val agent = agentStore?.get(agentId)
@@ -194,6 +207,14 @@ class ProductionBackgroundAgentFactory(
             )
             return try {
                 val answer = loop.resume(modelId, snapshot, resume, emit, newMessages)
+                recordLearning(
+                    agent = agent,
+                    threadId = schedule.chatId,
+                    userText = checkpoint.prompt.ifBlank { snapshot.turn.content },
+                    answer = answer,
+                    client = client,
+                    modelId = modelId,
+                )
                 BackgroundResumeResult.Answer(answer)
             } catch (signal: LoopParkSignal) {
                 val next = parkSignal(
@@ -214,6 +235,7 @@ class ProductionBackgroundAgentFactory(
         schedule: Schedule,
         cache: PageCache,
         engine: AndroidWebViewEngine,
+        memoryStore: MemoryStore?,
     ): ToolRegistry {
         val pageHttp = OkHttpClient().newBuilder().cookieJar(WebViewCookieJar()).build()
         val fast = FastFetcher(pageHttp)
@@ -230,14 +252,15 @@ class ProductionBackgroundAgentFactory(
         // SpawnAgentTool is intentionally omitted alongside the disabled delegation prompt until
         // Phase 6 moves scheduled runs onto the turn-chain runtime and their helper starts can be
         // tracked like foreground spawns.
-        val tools: List<Tool> = listOf(
-            WebSearchTool(searcher),
-            VisitTool(fetch),
-            FindOnPageTool(),
-            InteractTool(engine),
-            ScheduleRecordObservationTool(scheduleStore, clock),
-            AskUserTool(),
-        )
+        val tools: List<Tool> = buildList {
+            add(WebSearchTool(searcher))
+            add(VisitTool(fetch))
+            add(FindOnPageTool())
+            add(InteractTool(engine))
+            add(ScheduleRecordObservationTool(scheduleStore, clock))
+            add(AskUserTool())
+            if (memoryStore != null) add(RememberTool(memoryStore, clock))
+        }
         return ToolRegistry(PolicyGate.wrap(tools))
     }
 
@@ -326,6 +349,50 @@ class ProductionBackgroundAgentFactory(
         )
         onApprovalCreated?.invoke(approval)
         return approval
+    }
+
+    private fun withMemory(
+        basePrompt: String,
+        agent: ai.strawberry.store.Agent?,
+        memoryStore: MemoryStore?,
+        modelId: String,
+    ): String {
+        if (memoryStore == null || agent == null) return basePrompt
+        val memory = MemoryPrompt.format(
+            shared = memoryStore.sharedEntries().map { it.text },
+            own = memoryStore.agentEntries(agent.id).map { it.text },
+            maxTokens = ContextBudget.memoryTokenLimit(
+                ContextBudget.usableWindow(ModelCatalog.contextWindow(modelId)),
+            ),
+        )
+        return if (memory.isBlank()) basePrompt else "${basePrompt.trimEnd()}\n\n$memory"
+    }
+
+    private suspend fun recordLearning(
+        agent: ai.strawberry.store.Agent?,
+        threadId: Long,
+        userText: String,
+        answer: String,
+        client: ChatModel,
+        modelId: String,
+    ) {
+        if (!extractLearnings) return
+        val store = agent ?: return
+        val memories = memoryStore ?: return
+        val extractor = LearningNoteExtractor(
+            client = client,
+            modelId = { modelId },
+            memoryStore = memories,
+            clock = { clock.millis() },
+        )
+        val transcript = "User: ${userText.trim()}\n${store.name}: ${answer.trim()}"
+        try {
+            extractor.extractAndStore(store, threadId, transcript)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Learning extraction is best-effort and never fails a scheduled run.
+        }
     }
 
     private fun closeEngine(engine: AndroidWebViewEngine) {

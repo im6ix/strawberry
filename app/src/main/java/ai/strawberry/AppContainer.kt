@@ -13,6 +13,11 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
+import ai.strawberry.memory.LearningNoteExtractor
+import ai.strawberry.memory.MemorySweepScheduler
+import ai.strawberry.memory.MemorySweepWorker
+import ai.strawberry.memory.MemorySweeper
+import ai.strawberry.memory.WorkManagerMemorySweepScheduler
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.notify.AppPresence
@@ -32,6 +37,7 @@ import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.MemoryStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleCancelTool
@@ -63,6 +69,7 @@ class AppContainer(
     private val schedulerOverride: ScheduleScheduler? = null,
     private val approvalWorkSchedulerOverride: ApprovalWorkScheduler? = null,
     private val modelFactory: ((String, String) -> ChatModel)? = null,
+    private val memorySweepSchedulerOverride: MemorySweepScheduler? = null,
 ) {
     val appContext: Context = context.applicationContext
     val prefs: SharedPreferences =
@@ -72,6 +79,7 @@ class AppContainer(
     val agentStore: AgentStore = AgentStore(appContext)
     val approvalStore: ApprovalStore = ApprovalStore(appContext)
     val scheduleStore: ScheduleStore = ScheduleStore(appContext)
+    val memoryStore: MemoryStore = MemoryStore(appContext)
     val chatEvents: ChatEvents = ChatEvents()
     val presence: AppPresence = AppPresence()
     val notifier: ScheduleNotifier = ScheduleNotifier(appContext, presence)
@@ -86,6 +94,23 @@ class AppContainer(
 
     val approvalWorkScheduler: ApprovalWorkScheduler by lazy {
         approvalWorkSchedulerOverride ?: WorkManagerApprovalWorkScheduler(appContext)
+    }
+
+    val memorySweepScheduler: MemorySweepScheduler by lazy {
+        memorySweepSchedulerOverride ?: WorkManagerMemorySweepScheduler(appContext)
+    }
+
+    val memorySweeper: MemorySweeper by lazy {
+        MemorySweeper(
+            memories = memoryStore,
+            agents = agentStore,
+            modelProvider = {
+                val key = secure.apiKey().orEmpty()
+                if (key.isBlank()) null else createChatModel(key, AppPrefs.sessionId(prefs))
+            },
+            defaultModel = { AppPrefs.defaultModel(prefs) },
+            now = { clock.millis() },
+        )
     }
 
     val backgroundAgentFactory: ProductionBackgroundAgentFactory by lazy {
@@ -104,6 +129,7 @@ class AppContainer(
             approvalStore = approvalStore,
             approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
             onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
+            memoryStore = memoryStore,
         )
     }
 
@@ -185,6 +211,16 @@ class AppContainer(
     fun createChatModel(apiKey: String, sessionId: String): ChatModel =
         modelFactory?.invoke(apiKey, sessionId) ?: GoApiClient(GO_API_ENDPOINT, apiKey, sessionId)
 
+    fun learningNoteExtractor(
+        client: ChatModel,
+        defaultModel: () -> String,
+    ): LearningNoteExtractor = LearningNoteExtractor(
+        client = client,
+        modelId = defaultModel,
+        memoryStore = memoryStore,
+        clock = { clock.millis() },
+    )
+
     /** Builds a self-contained runner for resuming a parked foreground chain in a worker. */
     internal suspend fun resumeForegroundLocally(
         approvalId: Long,
@@ -220,6 +256,8 @@ class AppContainer(
                 onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
                 clock = clock,
                 zone = zone,
+                memoryStore = memoryStore,
+                learningExtractor = learningNoteExtractor(client) { AppPrefs.defaultModel(prefs) },
             )
             runner.resumeApproval(approvalId, emit)
         } finally {
@@ -233,6 +271,10 @@ class AppContainer(
 
     fun scheduleApprovalCleanup() {
         runCatching { approvalWorkScheduler.scheduleCleanup() }
+    }
+
+    fun scheduleMemorySweep() {
+        runCatching { memorySweepScheduler.schedule() }
     }
 
     fun clearSchedules() {
@@ -254,6 +296,8 @@ class AppContainer(
                     ApprovalContinuationWorker(appContext, workerParameters, approvalManager)
                 ApprovalCleanupWorker::class.java.name ->
                     ApprovalCleanupWorker(appContext, workerParameters, approvalManager)
+                MemorySweepWorker::class.java.name ->
+                    MemorySweepWorker(appContext, workerParameters, memorySweeper)
                 else -> null
             }
         }
