@@ -84,7 +84,6 @@ class ProductionBackgroundAgentFactory(
     private val appContext = context.applicationContext
     private val resolvedMemoryStore: MemoryStore? =
         memoryStore ?: chatStore?.let { MemoryStore(it) }
-    private val extractLearnings: Boolean = memoryStore != null
 
     override fun create(schedule: Schedule, run: ScheduleRun, baseline: Observation?): BackgroundAgent {
         val apiKey = secure.apiKey().orEmpty()
@@ -376,9 +375,8 @@ class ProductionBackgroundAgentFactory(
         client: ChatModel,
         modelId: String,
     ) {
-        if (!extractLearnings) return
         val store = agent ?: return
-        val memories = memoryStore ?: return
+        val memories = resolvedMemoryStore ?: return
         val extractor = LearningNoteExtractor(
             client = client,
             modelId = { modelId },

@@ -10,6 +10,8 @@ import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.MemoryScope
+import ai.strawberry.store.MemoryStore
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
@@ -309,7 +311,10 @@ class ScheduledRunMonitorTest {
             baseline = null,
             now = 100L,
         )
-        val model = ScriptedModel(ScriptedModel.Step.Answer("Owner update."))
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("Owner update."),
+            ScriptedModel.Step.Answer("""{"notes":[]}"""),
+        )
         val factory = ProductionBackgroundAgentFactory(
             context = app,
             prefs = prefs,
@@ -333,7 +338,7 @@ class ScheduledRunMonitorTest {
 
         runBlocking { executor.execute(ScheduleWorkerInput(schedule.id, schedule.revision, due)) }
 
-        val request = model.requests.single()
+        val request = model.requests.first()
         assertEquals("owner-model", request.model)
         val system = request.messages.first().content
         assertTrue(system.contains("You are Calendar"))
@@ -348,6 +353,65 @@ class ScheduledRunMonitorTest {
         assertEquals(1, messages.size)
         assertEquals("Owner update.", messages[0].content)
         assertEquals(calendar.id, messages[0].senderAgentId)
+    }
+
+    @Test
+    fun `chat store fallback enables memory injection and learning notes`() {
+        saveKey()
+        val agents = AgentStore(app)
+        val memoryStore = MemoryStore(chatStore)
+        val calendar = agents.create("Calendar", "Manages events.", "Track exams.")
+        memoryStore.remember(MemoryScope.SHARED, null, "Favorite color is red.", now = 1)
+        val thread = chatStore.mainThread(calendar.id)
+        val schedule = store.create(
+            chatId = thread.id,
+            title = "Calendar updates",
+            prompt = "Check my calendar for exam changes.",
+            kind = ScheduleKind.RECURRING,
+            cron = "0 9 * * *",
+            runAt = null,
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "model-a",
+            nextRunAt = due,
+            baseline = null,
+            now = 100L,
+        )
+        val model = ScriptedModel(
+            ScriptedModel.Step.Answer("Exam moved to Friday."),
+            ScriptedModel.Step.Answer("""{"notes":["Exam moved to Friday."]}"""),
+        )
+        val factory = ProductionBackgroundAgentFactory(
+            context = app,
+            prefs = prefs,
+            secure = secure,
+            scheduleStore = store,
+            clock = clock,
+            zone = utc,
+            modelFactory = { _, _ -> model },
+            agentStore = agents,
+            chatStore = chatStore,
+        )
+        val executor = ScheduledRunExecutor(
+            chatStore = chatStore,
+            scheduleStore = store,
+            scheduler = scheduler,
+            notifier = notifier,
+            chatEvents = events,
+            agentFactory = factory,
+            clock = clock,
+        )
+
+        runBlocking { executor.execute(ScheduleWorkerInput(schedule.id, schedule.revision, due)) }
+
+        assertEquals(2, model.requests.size)
+        val agentRequest = model.requests[0]
+        assertTrue(agentRequest.messages.first().content.contains("Favorite color is red."))
+        assertTrue(toolNames(0, model).contains("remember"))
+        val notes = memoryStore.pendingNotes()
+        assertEquals(listOf("Exam moved to Friday."), notes.map { it.text })
+        assertEquals(calendar.id, notes.single().agentId)
+        assertEquals(thread.id, notes.single().threadId)
     }
 
     @Test
