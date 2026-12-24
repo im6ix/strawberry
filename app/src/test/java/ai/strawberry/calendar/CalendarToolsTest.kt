@@ -60,6 +60,7 @@ class FakeCalendarGateway(
     val events = linkedMapOf<Long, CalendarEvent>()
     var nextEventId = 100L
     var nextCalendarId = 200L
+    var honorsCalendarMoves = true
     var readGranted = true
     var writeGranted = true
     var grantOnRequest = false
@@ -120,9 +121,10 @@ class FakeCalendarGateway(
         eventColor: Int?,
     ): Boolean {
         val existing = events[eventId] ?: return false
-        val calendar = calendars.firstOrNull { it.id == calendarId }
+        val effectiveCalendarId = if (honorsCalendarMoves) calendarId else existing.calendarId
+        val calendar = calendars.firstOrNull { it.id == effectiveCalendarId }
         events[eventId] = existing.copy(
-            calendarId = calendarId,
+            calendarId = effectiveCalendarId,
             calendarName = calendar?.displayName,
             title = input.title,
             startMillis = input.startMillis,
@@ -319,6 +321,42 @@ class CalendarToolsTest {
         val group = fake.calendars.single { it.displayName == "Quizzes" }
         assertEquals(group.id, result.getLong("calendarId"))
         val saved = fake.events.getValue(eventId)
+        assertEquals("Pop quiz", saved.title)
+        assertEquals(group.id, saved.calendarId)
+        assertEquals(CalendarColors.parse("green"), fake.calendars.single { it.id == group.id }.color)
+    }
+
+    @Test
+    fun `update event falls back to delete and reinsert when provider ignores calendar id changes`() {
+        val fake = FakeCalendarGateway(supportsColors = false).apply { honorsCalendarMoves = false }
+        val originalId = fake.insertEvent(
+            1L,
+            CalendarEventInput(
+                title = "Quiz",
+                startMillis = fixedInstant.toEpochMilli(),
+                endMillis = fixedInstant.toEpochMilli() + 3_600_000L,
+            ),
+            null,
+        )
+        val args = JSONObject()
+            .put("eventId", originalId)
+            .put("title", "Pop quiz")
+            .put("color", "green")
+            .put("colorGroup", "Quizzes")
+
+        val result = call(CalendarUpdateEventTool(fake, clock, utc), args)
+
+        assertFalse(result.has("error"))
+        assertTrue(result.getBoolean("updated"))
+        assertEquals("color_group_calendar", result.getString("colorMechanism"))
+        val group = fake.calendars.single { it.displayName == "Quizzes" }
+        val movedId = result.getLong("eventId")
+        assertTrue(movedId != originalId)
+        assertEquals(originalId, result.getLong("previousEventId"))
+        assertEquals(group.id, result.getLong("calendarId"))
+        assertEquals("#388E3C", result.getString("calendarColor"))
+        assertNull(fake.events[originalId])
+        val saved = fake.events.getValue(movedId)
         assertEquals("Pop quiz", saved.title)
         assertEquals(group.id, saved.calendarId)
         assertEquals(CalendarColors.parse("green"), fake.calendars.single { it.id == group.id }.color)

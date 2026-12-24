@@ -170,11 +170,17 @@ class CalendarCreateEventTool(
             val plan = resolveColorPlan(gateway, requestedCalendar, color, groupName)
             val eventId = gateway.insertEvent(plan.calendarId, input, plan.eventColor)
             val event = gateway.getEvent(eventId)
+                ?: return ToolResult.error("calendar event was created but could not be read back: $eventId")
+            if (event.calendarId != plan.calendarId) {
+                return ToolResult.error(
+                    "calendar event was created in calendar ${event.calendarId} instead of ${plan.calendarId}: $eventId",
+                )
+            }
             val result = eventJson(event).apply {
                 put("created", true)
                 put("eventId", eventId)
                 put("requestedCalendarId", requestedCalendar.id)
-                put("calendarId", plan.calendarId)
+                put("calendarId", event.calendarId)
                 put("colorMechanism", plan.mechanism)
                 put("mechanism", plan.mechanism)
                 put("requestedColor", color?.let(CalendarColors::format) ?: JSONObject.NULL)
@@ -256,12 +262,30 @@ class CalendarUpdateEventTool(
             }
             val updated = gateway.updateEvent(eventId, plan.calendarId, input, plan.eventColor)
             if (!updated) return ToolResult.error("calendar event could not be updated: $eventId")
-            val event = gateway.getEvent(eventId)
+            var actualEventId = eventId
+            var event = gateway.getEvent(eventId)
+                ?: return ToolResult.error("calendar event could not be read after update: $eventId")
+            if (event.calendarId != plan.calendarId) {
+                if (!gateway.deleteEvent(eventId)) {
+                    return ToolResult.error(
+                        "calendar event stayed in calendar ${event.calendarId} and could not be moved to calendar ${plan.calendarId}: $eventId",
+                    )
+                }
+                actualEventId = gateway.insertEvent(plan.calendarId, input, plan.eventColor)
+                event = gateway.getEvent(actualEventId)
+                    ?: return ToolResult.error("calendar event was moved but could not be read back: $actualEventId")
+                if (event.calendarId != plan.calendarId) {
+                    return ToolResult.error(
+                        "calendar event was recreated in calendar ${event.calendarId} instead of ${plan.calendarId}: $actualEventId",
+                    )
+                }
+            }
             val result = eventJson(event).apply {
                 put("updated", true)
-                put("eventId", eventId)
+                put("eventId", actualEventId)
+                if (actualEventId != eventId) put("previousEventId", eventId)
                 put("requestedCalendarId", targetCalendar.id)
-                put("calendarId", plan.calendarId)
+                put("calendarId", event.calendarId)
                 put("colorMechanism", plan.mechanism)
                 put("mechanism", plan.mechanism)
                 put("requestedColor", requestedColor?.let(CalendarColors::format) ?: JSONObject.NULL)
