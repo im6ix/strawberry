@@ -356,10 +356,13 @@ class ProductionBackgroundAgentFactory(
         memoryStore: MemoryStore?,
         modelId: String,
     ): String {
-        if (memoryStore == null || agent == null) return basePrompt
+        if (memoryStore == null) return basePrompt
+        val ownMemory = agent?.let { current ->
+            memoryStore.agentEntries(current.id).map { it.text }
+        }.orEmpty()
         val memory = MemoryPrompt.format(
             shared = memoryStore.sharedEntries().map { it.text },
-            own = memoryStore.agentEntries(agent.id).map { it.text },
+            own = ownMemory,
             maxTokens = ContextBudget.memoryTokenLimit(
                 ContextBudget.usableWindow(ModelCatalog.contextWindow(modelId)),
             ),

@@ -2,6 +2,7 @@ package ai.strawberry.schedule
 
 import ai.strawberry.AppPrefs
 import ai.strawberry.agent.ScriptedModel
+import ai.strawberry.memory.MemoryPrompt
 import ai.strawberry.net.ChatModel
 import ai.strawberry.notify.AppPresence
 import ai.strawberry.notify.ScheduleNotifier
@@ -412,6 +413,41 @@ class ScheduledRunMonitorTest {
         assertEquals(listOf("Exam moved to Friday."), notes.map { it.text })
         assertEquals(calendar.id, notes.single().agentId)
         assertEquals(thread.id, notes.single().threadId)
+    }
+
+    @Test
+    fun `ownerless scheduled run receives shared memory`() {
+        saveKey()
+        val memoryStore = MemoryStore(app)
+        memoryStore.remember(MemoryScope.SHARED, null, "Favorite color is red.", now = 1)
+        val schedule = makeSchedule(ScheduleMode.REPORT)
+        val model = ScriptedModel(ScriptedModel.Step.Answer("No owner update."))
+        val factory = ProductionBackgroundAgentFactory(
+            context = app,
+            prefs = prefs,
+            secure = secure,
+            scheduleStore = store,
+            clock = clock,
+            zone = utc,
+            modelFactory = { _, _ -> model },
+            memoryStore = memoryStore,
+        )
+        val executor = ScheduledRunExecutor(
+            chatStore = chatStore,
+            scheduleStore = store,
+            scheduler = scheduler,
+            notifier = notifier,
+            chatEvents = events,
+            agentFactory = factory,
+            clock = clock,
+        )
+
+        runBlocking { executor.execute(ScheduleWorkerInput(schedule.id, schedule.revision, due)) }
+
+        val system = model.requests.single().messages.first().content
+        assertTrue(system.contains(MemoryPrompt.SHARED_TITLE))
+        assertTrue(system.contains("Favorite color is red."))
+        assertFalse(system.contains(MemoryPrompt.OWN_TITLE))
     }
 
     @Test
