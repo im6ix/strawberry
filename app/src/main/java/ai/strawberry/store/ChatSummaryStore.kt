@@ -25,6 +25,7 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
         var agentName: String? = null,
         var agentEmoji: String? = null,
         var agentColor: String? = null,
+        var agentAvatarPath: String? = null,
         var firstUserTitle: String? = null,
         var preview: String = "",
         var answered: Boolean = false,
@@ -34,7 +35,7 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
 
     val rows = readableDatabase.rawQuery(
         "SELECT t.id, t.created_at, t.updated_at, t.kind, t.title, t.owner_agent_id, t.is_main, " +
-            "a.name, a.avatar_emoji, a.avatar_color, m.role, m.content " +
+            "a.name, a.avatar_emoji, a.avatar_color, a.avatar_path, m.role, m.content " +
             "FROM threads t " +
             "LEFT JOIN agents a ON a.id = t.owner_agent_id " +
             "LEFT JOIN messages m ON m.thread_id = t.id " +
@@ -68,6 +69,7 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
             agentName = acc.agentName,
             agentEmoji = acc.agentEmoji,
             agentColor = acc.agentColor,
+            agentAvatarPath = acc.agentAvatarPath,
             memberNames = memberNames,
             updatedAt = acc.updatedAt,
         )
@@ -88,13 +90,14 @@ internal fun ChatStore.querySummaries(includeEmptyMain: Boolean): List<ChatSumma
                     agentName = if (cursor.isNull(7)) null else cursor.getString(7),
                     agentEmoji = if (cursor.isNull(8)) null else cursor.getString(8),
                     agentColor = if (cursor.isNull(9)) null else cursor.getString(9),
+                    agentAvatarPath = if (cursor.isNull(10)) null else cursor.getString(10),
                 )
             }
             val acc = current
-            if (cursor.isNull(10)) continue
+            if (cursor.isNull(11)) continue
             acc.hasMessage = true
-            val role = cursor.getString(10)
-            val content = cursor.getString(11)
+            val role = cursor.getString(11)
+            val content = cursor.getString(12)
             if (role == "user" && acc.firstUserTitle == null) acc.firstUserTitle = content
             if (role == "assistant") {
                 acc.preview = content
