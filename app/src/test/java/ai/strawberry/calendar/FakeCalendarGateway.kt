@@ -21,6 +21,7 @@ class FakeCalendarGateway(
     var nextEventId = 100L
     var nextCalendarId = 200L
     var honorsCalendarMoves = true
+    var failDeleteEvent = false
     var readGranted = true
     var writeGranted = true
     var grantOnRequest = false
@@ -99,7 +100,8 @@ class FakeCalendarGateway(
         return true
     }
 
-    override fun deleteEvent(eventId: Long): Boolean = events.remove(eventId) != null
+    override fun deleteEvent(eventId: Long): Boolean =
+        if (failDeleteEvent) false else events.remove(eventId) != null
 
     override fun supportsEventColors(): Boolean = supportsColors
 

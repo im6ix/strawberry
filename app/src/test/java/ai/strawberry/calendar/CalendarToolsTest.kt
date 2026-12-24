@@ -324,6 +324,44 @@ class CalendarToolsTest {
     }
 
     @Test
+    fun `update move fallback inserts first and keeps the original when delete fails`() {
+        val fake = FakeCalendarGateway(supportsColors = false).apply {
+            honorsCalendarMoves = false
+            failDeleteEvent = true
+        }
+        val originalId = fake.insertEvent(
+            1L,
+            CalendarEventInput(
+                title = "Quiz",
+                startMillis = fixedInstant.toEpochMilli(),
+                endMillis = fixedInstant.toEpochMilli() + 3_600_000L,
+            ),
+            null,
+        )
+        val args = JSONObject()
+            .put("eventId", originalId)
+            .put("title", "Pop quiz")
+            .put("color", "green")
+            .put("colorGroup", "Quizzes")
+
+        val result = call(CalendarUpdateEventTool(fake, clock, utc), args)
+
+        assertFalse(result.has("error"))
+        assertTrue(result.getBoolean("updated"))
+        val movedId = result.getLong("eventId")
+        assertTrue(movedId != originalId)
+        assertEquals(originalId, result.getLong("previousEventId"))
+        assertTrue(result.getString("moveNote").contains(originalId.toString()))
+        val group = fake.calendars.single { it.displayName == "Quizzes" }
+        val moved = fake.events.getValue(movedId)
+        assertEquals("Pop quiz", moved.title)
+        assertEquals(group.id, moved.calendarId)
+        val original = fake.events.getValue(originalId)
+        assertEquals("Pop quiz", original.title)
+        assertEquals(1L, original.calendarId)
+    }
+
+    @Test
     fun `events list range and delete work`() {
         val fake = FakeCalendarGateway(supportsColors = true)
         val created = call(

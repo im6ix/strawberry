@@ -20,6 +20,10 @@ class AndroidCalendarGateway(
     @Volatile
     private var eventColorSupport: Boolean? = null
 
+    /** When the last probe ran; failed probes are retried at most once per hour per process. */
+    @Volatile
+    private var eventColorProbedAt: Long = 0L
+
     override fun hasReadPermission(): Boolean = permissions.hasRead()
 
     override fun hasWritePermission(): Boolean = permissions.hasWrite()
@@ -220,6 +224,9 @@ class AndroidCalendarGateway(
 
     override fun supportsEventColors(): Boolean {
         if (eventColorSupport == true) return true
+        val now = System.currentTimeMillis()
+        if (now - eventColorProbedAt < COLOR_PROBE_RETRY_MS) return false
+        eventColorProbedAt = now
         val result = runCatching { probeEventColors() }.getOrDefault(false)
         if (result) eventColorSupport = true
         return result
@@ -382,6 +389,7 @@ class AndroidCalendarGateway(
     private companion object {
         const val DEFAULT_EVENT_DURATION_MS = 60L * 60L * 1000L
         const val PROBE_OFFSET_MS = 10L * 24L * 60L * 60L * 1000L
+        const val COLOR_PROBE_RETRY_MS = 60L * 60L * 1000L
         const val LOCAL_ACCOUNT_NAME = "Strawberry"
         const val LOCAL_ACCOUNT_TYPE = "LOCAL"
     }

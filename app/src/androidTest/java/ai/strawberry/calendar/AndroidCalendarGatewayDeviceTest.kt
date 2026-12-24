@@ -206,6 +206,39 @@ class AndroidCalendarGatewayDeviceTest {
         assertEquals(green, gateway.listCalendars().single { it.id == foreignId }.color)
     }
 
+    @Test
+    fun listEventsExpandsRecurringOccurrencesThroughInstances() {
+        val name = "Strawberry Device Recur ${uniqueSuffix()}"
+        val calendarId = createCalendar(name, requireNotNull(CalendarColors.parse("blue")))
+        val firstStart = System.currentTimeMillis() + 86_400_000L
+        val values = ContentValues().apply {
+            put(CalendarContract.Events.CALENDAR_ID, calendarId)
+            put(CalendarContract.Events.TITLE, "Daily standup")
+            put(CalendarContract.Events.DTSTART, firstStart)
+            put(CalendarContract.Events.DTEND, firstStart + 1_800_000L)
+            put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+            put(CalendarContract.Events.RRULE, "FREQ=DAILY;COUNT=5")
+        }
+        val eventId = ContentUris.parseId(
+            requireNotNull(context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)),
+        )
+        createdEventIds += eventId
+
+        val events = gateway.listEvents(calendarId, firstStart, firstStart + 5L * 86_400_000L, null)
+        assertEquals("expected five expanded occurrences, got ${events.map { it.startMillis }}", 5, events.size)
+        assertTrue(events.all { it.id == eventId })
+        assertEquals(5, events.map { it.startMillis }.toSet().size)
+        assertTrue(events.map { it.startMillis }.sorted().zipWithNext().all { (a, b) -> b - a == 86_400_000L })
+
+        val filtered = gateway.listEvents(calendarId, firstStart, firstStart + 5L * 86_400_000L, "standup")
+        assertEquals(events.size, filtered.size)
+        val other = gateway.listEvents(calendarId, firstStart, firstStart + 5L * 86_400_000L, "no-such-text")
+        assertTrue(other.isEmpty())
+
+        val before = gateway.listEvents(calendarId, firstStart - 86_400_000L, firstStart - 1L, null)
+        assertTrue(before.none { it.id == eventId })
+    }
+
     private fun createCalendar(name: String, color: Int): Long {
         val id = gateway.findOrCreateColorGroupCalendar(name, color)
         addCreatedCalendar(id)
