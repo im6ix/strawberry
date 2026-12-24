@@ -92,6 +92,10 @@ class ProductionBackgroundAgentFactory(
             ?: schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
         val team = agent?.let { current -> agentStore?.directory(current.id) }.orEmpty()
         val now = clock.instant().atZone(zone)
+        // Scheduled background runs still use the legacy single-prompt loop, so delegation and
+        // spawning stay disabled in the prompt. Scheduled-agent spawning is deferred to Phase 6's
+        // background runtime rework (docs/superpowers/plans/2026-12-23-strawberry-multi-agent-phase-6-schedules-and-calendar.md),
+        // which moves background runs onto the turn-chain runtime.
         val prompt = if (agent != null) {
             SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
         } else {
@@ -223,6 +227,9 @@ class ProductionBackgroundAgentFactory(
                 override suspend fun request(url: String): Boolean = false
             },
         )
+        // SpawnAgentTool is intentionally omitted alongside the disabled delegation prompt until
+        // Phase 6 moves scheduled runs onto the turn-chain runtime and their helper starts can be
+        // tracked like foreground spawns.
         val tools: List<Tool> = listOf(
             WebSearchTool(searcher),
             VisitTool(fetch),

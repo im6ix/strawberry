@@ -30,6 +30,7 @@ import ai.strawberry.ui.chat.AgentRunner
 import ai.strawberry.ui.chat.ChatScreen
 import ai.strawberry.ui.chat.ChatViewModel
 import ai.strawberry.ui.chat.FeedItem
+import ai.strawberry.ui.chat.spawnStarterFor
 import ai.strawberry.ui.home.ChatsViewModel
 import ai.strawberry.ui.home.HomeScreen
 import ai.strawberry.ui.settings.SettingsScreen
@@ -57,7 +58,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -141,24 +141,10 @@ class MainActivity : ComponentActivity() {
                 onApprovalCreated = { approval ->
                     container.approvalManager.onApprovalCreated(approval)
                 },
-                spawnStarter = { _, thread, task ->
-                    container.chatEvents.notifyChanged(thread.id)
-                    lifecycleScope.launch {
-                        try {
-                            createTurnChain(gateway).run(
-                                thread.id,
-                                task,
-                                saveUserMessage = false,
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            // The helper stays created with its assigned task; a failed first run can be retried.
-                        } finally {
-                            container.chatEvents.notifyChanged(thread.id)
-                        }
-                    }
-                },
+                spawnStarter = spawnStarterFor(
+                    chatEvents = container.chatEvents,
+                    startSpawnedRun = chatViewModel::startSpawnedRun,
+                ),
             )
         }
 

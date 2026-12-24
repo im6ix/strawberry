@@ -54,7 +54,7 @@ object PolicyGate {
     fun capabilityForToolName(name: String): Capability? = when (name.trim()) {
         "schedule_create", "schedule_update", "schedule_pause", "schedule_cancel" ->
             Capability.SCHEDULE_MANAGE
-        "spawn_agent" -> Capability.SPAWN_AGENT
+        SpawnAgentTool.NAME -> Capability.SPAWN_AGENT
         else -> null
     }
 

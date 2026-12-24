@@ -83,7 +83,7 @@ data class SpawnProposal(
 class SpawnAgentTool(
     private val agents: AgentStore,
     private val store: ChatStore,
-    private val startRun: suspend (Agent, AgentThread, String) -> Unit = { _, _, _ -> },
+    private val startRun: suspend (Agent, AgentThread, String) -> Unit,
 ) : Tool {
 
     override val name: String = NAME
@@ -206,6 +206,6 @@ class SpawnAgentTool(
     }
 
     companion object {
-        const val NAME = "spawn_agent"
+        val NAME: String = Capability.SPAWN_AGENT.key
     }
 }

@@ -1,5 +1,6 @@
 package ai.strawberry.approval
 
+import ai.strawberry.agent.Capability
 import ai.strawberry.agent.ChainCheckpoint
 import ai.strawberry.agent.ChainCheckpointCodec
 import ai.strawberry.agent.LoopEvent
@@ -79,7 +80,7 @@ class ApprovalManager(
 
     fun onApprovalCreated(approval: Approval) {
         val agentName = agents.get(approval.requestingAgentId)?.name ?: "An agent"
-        val spawn = if (approval.capability == "spawn_agent") {
+        val spawn = if (approval.capability == Capability.SPAWN_AGENT.key) {
             SpawnProposal.fromJson(approval.payload)
         } else {
             null

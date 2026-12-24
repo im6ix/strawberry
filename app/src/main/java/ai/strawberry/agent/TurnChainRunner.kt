@@ -406,21 +406,13 @@ class TurnChainRunner(
             tools += SpawnAgentTool(
                 agents = agents,
                 store = store,
-                startRun = spawnStarter ?: ::startSpawnedRunInline,
+                startRun = spawnStarter ?: { _, thread, task ->
+                    run(thread.id, task, saveUserMessage = false)
+                    Unit
+                },
             )
         }
         return PolicyGate.wrap(tools)
-    }
-
-    private suspend fun startSpawnedRunInline(agent: Agent, thread: AgentThread, task: String) {
-        runLocked(
-            threadId = thread.id,
-            prompt = task,
-            attachmentPath = null,
-            attachmentMime = null,
-            saveUserMessage = false,
-            emit = {},
-        )
     }
 
     private fun runInfoFor(

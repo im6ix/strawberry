@@ -5,6 +5,11 @@ import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.approval.ApprovalManager
 import ai.strawberry.approval.ApprovalWorkScheduler
 import ai.strawberry.assist.AssistRequest
+import ai.strawberry.net.ChatModel
+import ai.strawberry.net.ChatRequest
+import ai.strawberry.net.ChatResult
+import ai.strawberry.net.PendingToolCall
+import ai.strawberry.net.StreamEvent
 import ai.strawberry.notify.AppPresence
 import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.store.AgentStore
@@ -81,8 +86,10 @@ class SpawnApprovalUiTest {
         scope.cancel()
     }
 
-    private fun viewModel(model: ScriptedModel): ChatViewModel {
+    private fun viewModel(model: ChatModel): ChatViewModel {
         val app = RuntimeEnvironment.getApplication()
+        val events = ChatEvents()
+        lateinit var vm: ChatViewModel
         val runnerFactory: () -> TurnChainRunner = {
             TurnChainRunner(
                 store = store,
@@ -93,6 +100,9 @@ class SpawnApprovalUiTest {
                 approvalTtlMillis = { 24L * 60L * 60L * 1000L },
                 clock = clock,
                 zone = ZoneOffset.UTC,
+                spawnStarter = spawnStarterFor(events) { threadId, task ->
+                    vm.startSpawnedRun(threadId, task)
+                },
             )
         }
         val manager = ApprovalManager(
@@ -102,12 +112,12 @@ class SpawnApprovalUiTest {
             scheduleStore = null,
             notifier = ScheduleNotifier(app, AppPresence()),
             presence = AppPresence(),
-            chatEvents = ChatEvents(),
+            chatEvents = events,
             scheduler = FakeScheduler(),
             clock = clock,
             localResume = { id, emit -> runnerFactory().resumeApproval(id, emit) },
         )
-        return ChatViewModel(
+        vm = ChatViewModel(
             store = store,
             newRunner = { throw AssertionError("legacy runner must not be used") },
             assist = NoAssist(),
@@ -118,6 +128,7 @@ class SpawnApprovalUiTest {
             approvalStore = approvals,
             approvalManager = manager,
         )
+        return vm
     }
 
     private fun spawnStep() = ScriptedModel.Step.Tool(
@@ -135,11 +146,27 @@ class SpawnApprovalUiTest {
     fun `spawn card shows proposed helper and Create creates it`() {
         val strawberry = agents.strawberry()
         val thread = store.mainThread(strawberry.id)
-        val model = ScriptedModel(
-            spawnStep(),
-            ScriptedModel.Step.Answer("University checked the portal."),
-            ScriptedModel.Step.Answer("Created University in its own chat."),
-        )
+        val spawn = spawnStep()
+        val helperTask = "Check the university website now for anything important."
+        val model = object : ChatModel {
+            override suspend fun streamChat(
+                req: ChatRequest,
+                onEvent: (StreamEvent) -> Unit,
+            ): ChatResult = when {
+                req.messages.any { it.role == "tool" } -> {
+                    onEvent(StreamEvent.TextDelta("Created University in its own chat."))
+                    ChatResult("Created University in its own chat.", emptyList())
+                }
+                req.messages.any { it.content == helperTask } -> {
+                    onEvent(StreamEvent.TextDelta("University checked the portal."))
+                    ChatResult("University checked the portal.", emptyList())
+                }
+                else -> ChatResult(
+                    "",
+                    listOf(PendingToolCall(0, spawn.id, spawn.name, spawn.args.toString())),
+                )
+            }
+        }
         val vm = viewModel(model)
         vm.open(thread.id)
         compose.setContent {
@@ -163,7 +190,10 @@ class SpawnApprovalUiTest {
 
         compose.onNodeWithText("Create").performClick()
         compose.waitUntil(10_000) {
-            agents.findByName("University") != null && !vm.state.value.isRunning
+            val helper = agents.findByName("University")
+            helper != null && !vm.state.value.isRunning &&
+                store.messages(store.mainThread(helper.id).id).any { it.role == "assistant" } &&
+                store.messages(thread.id).lastOrNull()?.content == "Created University in its own chat."
         }
 
         val helper = agents.findByName("University")

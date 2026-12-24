@@ -59,8 +59,10 @@ class ChatViewModel(
     private val metadata = ThreadMetadata(store, agents, defaultModel)
 
     private var job: Job? = null
+    private var foregroundRunStartedAt = 0L
     private val approvalJobs = mutableListOf<Job>()
     private val pendingContinuations = ArrayDeque<QueuedContinuation>()
+    private val spawnedRuns = mutableMapOf<Long, SpawnedRun>()
 
     private class QueuedContinuation(val targetThread: Long) {
         val gate = CompletableDeferred<Unit>()
@@ -69,15 +71,38 @@ class ChatViewModel(
         var promoted = false
     }
 
+    private class SpawnedRun(
+        val threadId: Long,
+        val startedAt: Long,
+    ) {
+        var job: Job? = null
+        var feed: List<FeedItem> = emptyList()
+        var answer: String = ""
+        var interactUrl: String? = null
+    }
+
     private fun activeApprovalJobs(): List<Job> {
         approvalJobs.removeAll { !it.isActive }
         return approvalJobs.toList()
     }
 
-    private fun hasActiveRun(): Boolean =
+    private fun hasForegroundWork(): Boolean =
         job?.isActive == true ||
             activeApprovalJobs().isNotEmpty() ||
             pendingContinuations.isNotEmpty()
+
+    private fun hasActiveRun(): Boolean =
+        hasForegroundWork() || spawnedRuns[chatId] != null
+
+    private fun runningForCurrentChat(hasPending: Boolean): Boolean =
+        hasPending || spawnedRuns[chatId] != null
+
+    private fun startedAtForCurrentChat(current: ChatUiState, hasPending: Boolean): Long {
+        val spawned = spawnedRuns[chatId]
+        if (spawned != null) return spawned.startedAt
+        if (hasPending) return current.runStartedAt
+        return 0L
+    }
 
     /** Runs the next queued approval continuation as the foreground run once the prior one ends. */
     private fun promoteNextContinuation(): Boolean {
@@ -89,6 +114,8 @@ class ChatViewModel(
             next.promoted = true
             job = work
             val startedAt = SystemClock.elapsedRealtime()
+            foregroundRunStartedAt = startedAt
+            val visibleStartedAt = spawnedRuns[chatId]?.startedAt ?: startedAt
             _state.update { current ->
                 if (chatId == next.targetThread) {
                     current.copy(
@@ -99,7 +126,7 @@ class ChatViewModel(
                         runStartedAt = startedAt,
                     )
                 } else {
-                    current.copy(isRunning = true, runStartedAt = startedAt)
+                    current.copy(isRunning = true, runStartedAt = visibleStartedAt)
                 }
             }
             next.gate.complete(Unit)
@@ -167,6 +194,9 @@ class ChatViewModel(
             if (this.chatId == chatId) {
                 this.chatId = null
                 pendingModelOverride = null
+                val cancelledSpawned = spawnedRuns.remove(chatId)
+                cancelledSpawned?.job?.cancel()
+                val foreground = hasForegroundWork()
                 _state.update {
                     it.copy(
                         chatId = null,
@@ -185,6 +215,12 @@ class ChatViewModel(
                         isGroup = false,
                         groupMemberNames = emptyList(),
                         memberModelIds = emptyList(),
+                        isRunning = foreground,
+                        runStartedAt = if (foreground) {
+                            foregroundRunStartedAt.takeIf { it > 0L } ?: it.runStartedAt
+                        } else {
+                            0L
+                        },
                     )
                 }
             }
@@ -200,10 +236,13 @@ class ChatViewModel(
             _state.value.approvalFocusRequest
         }
         pendingModelOverride = null
+        val foreground = hasForegroundWork()
+        val spawned = spawnedRuns[chatId]
         // Re-entering the chat that is already open (back from Home mid-run) keeps its live state.
         if (this.chatId == chatId) {
-            _state.update {
-                it.copy(
+            _state.update { current ->
+                val running = foreground || spawned != null || current.isRunning
+                current.copy(
                     transcript = store.messages(chatId),
                     approvals = approvals,
                     focusedApprovalId = focusedApprovalId,
@@ -211,11 +250,25 @@ class ChatViewModel(
                     modelId = meta.modelId,
                     memberModelIds = meta.memberModelIds,
                     speakerNames = meta.speakerNames,
+                    isRunning = running,
+                    runStartedAt = spawned?.startedAt ?: when {
+                        foreground -> foregroundRunStartedAt.takeIf { it > 0L } ?: current.runStartedAt
+                        running -> current.runStartedAt
+                        else -> 0L
+                    },
+                    feed = spawned?.feed ?: current.feed,
+                    answer = spawned?.answer ?: current.answer,
+                    interactUrl = spawned?.interactUrl ?: current.interactUrl,
                 )
             }
             return
         }
         this.chatId = chatId
+        val startedAt = spawned?.startedAt ?: if (foreground) {
+            foregroundRunStartedAt.takeIf { it > 0L } ?: _state.value.runStartedAt
+        } else {
+            0L
+        }
         _state.update {
             it.copy(
                 chatId = chatId,
@@ -223,9 +276,9 @@ class ChatViewModel(
                 approvals = approvals,
                 focusedApprovalId = focusedApprovalId,
                 approvalFocusRequest = focusRequest,
-                answer = "",
-                feed = emptyList(),
-                interactUrl = null,
+                answer = spawned?.answer ?: "",
+                feed = spawned?.feed ?: emptyList(),
+                interactUrl = spawned?.interactUrl,
                 pendingNewAgent = false,
                 agentId = meta.agentId,
                 agentName = meta.agentName,
@@ -237,6 +290,8 @@ class ChatViewModel(
                 modelId = meta.modelId,
                 memberModelIds = meta.memberModelIds,
                 speakerNames = meta.speakerNames,
+                isRunning = foreground || spawned != null,
+                runStartedAt = startedAt,
             )
         }
     }
@@ -251,6 +306,12 @@ class ChatViewModel(
     fun newChat() {
         chatId = null
         pendingModelOverride = null
+        val foreground = hasForegroundWork()
+        val startedAt = if (foreground) {
+            foregroundRunStartedAt.takeIf { it > 0L } ?: _state.value.runStartedAt
+        } else {
+            0L
+        }
         _state.update {
             it.copy(
                 chatId = null,
@@ -270,6 +331,8 @@ class ChatViewModel(
                 threadTitle = "",
                 isGroup = false,
                 groupMemberNames = emptyList(),
+                isRunning = foreground,
+                runStartedAt = startedAt,
             )
         }
     }
@@ -278,6 +341,12 @@ class ChatViewModel(
     fun startNewAgent() {
         chatId = null
         pendingModelOverride = null
+        val foreground = hasForegroundWork()
+        val startedAt = if (foreground) {
+            foregroundRunStartedAt.takeIf { it > 0L } ?: _state.value.runStartedAt
+        } else {
+            0L
+        }
         _state.update {
             it.copy(
                 chatId = null,
@@ -297,6 +366,8 @@ class ChatViewModel(
                 threadTitle = "",
                 isGroup = false,
                 groupMemberNames = emptyList(),
+                isRunning = foreground,
+                runStartedAt = startedAt,
             )
         }
     }
@@ -353,6 +424,9 @@ class ChatViewModel(
     fun clearHistory() {
         stop()
         runGeneration++
+        val remainingSpawned = spawnedRuns.values.toList()
+        spawnedRuns.clear()
+        remainingSpawned.forEach { it.job?.cancel() }
         chatId = null
         pendingModelOverride = null
         store.clearAll()
@@ -391,6 +465,8 @@ class ChatViewModel(
         )
         val model = _state.value.modelId
         val generation = ++runGeneration
+        val startedAt = SystemClock.elapsedRealtime()
+        foregroundRunStartedAt = startedAt
         _state.update {
             it.copy(
                 chatId = chat,
@@ -398,7 +474,7 @@ class ChatViewModel(
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
-                runStartedAt = SystemClock.elapsedRealtime(),
+                runStartedAt = startedAt,
                 transcript = it.transcript + saved,
             )
         }
@@ -421,11 +497,14 @@ class ChatViewModel(
                     store.saveAgentMessage(chat, sender, "assistant", answer)
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     _state.update {
+                        val running = runningForCurrentChat(hasPending)
+                        val startedAt = startedAtForCurrentChat(it, hasPending)
                         if (chatId == chat) {
                             it.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) it.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                                 answer = answer,
                                 transcript = it.transcript + StoredMessage(
                                     role = "assistant",
@@ -435,8 +514,8 @@ class ChatViewModel(
                             )
                         } else {
                             it.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) it.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                             )
                         }
                     }
@@ -449,10 +528,11 @@ class ChatViewModel(
                 if (generation == runGeneration) {
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     _state.update {
                         it.copy(
-                            isRunning = hasPending,
-                            runStartedAt = if (hasPending) it.runStartedAt else 0L,
+                            isRunning = runningForCurrentChat(hasPending),
+                            runStartedAt = startedAtForCurrentChat(it, hasPending),
                             feed = if (chatId == chat) {
                                 it.feed + FeedItem.Failed(e.message ?: "run failed")
                             } else {
@@ -466,16 +546,18 @@ class ChatViewModel(
                 if (!completed && generation == runGeneration && _state.value.isRunning) {
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     _state.update {
                         it.copy(
-                            isRunning = hasPending,
-                            runStartedAt = if (hasPending) it.runStartedAt else 0L,
+                            isRunning = runningForCurrentChat(hasPending),
+                            runStartedAt = startedAtForCurrentChat(it, hasPending),
                             feed = if (chatId == chat) it.feed + FeedItem.Aborted else it.feed,
                         )
                     }
                     if (hasPending) promoteNextContinuation()
                 } else if (job === self) {
                     job = null
+                    if (pendingContinuations.isEmpty()) foregroundRunStartedAt = 0L
                 }
             }
         }
@@ -487,13 +569,15 @@ class ChatViewModel(
         val chainFactory = newTurnChain ?: return
         val generation = ++runGeneration
         val first = attachments.firstOrNull()
+        val startedAt = SystemClock.elapsedRealtime()
+        foregroundRunStartedAt = startedAt
         _state.update {
             it.copy(
                 isRunning = true,
                 answer = "",
                 feed = emptyList(),
                 interactUrl = null,
-                runStartedAt = SystemClock.elapsedRealtime(),
+                runStartedAt = startedAt,
             )
         }
 
@@ -606,11 +690,14 @@ class ChatViewModel(
                     val answer = result.answers.lastOrNull()?.content.orEmpty()
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     _state.update { current ->
+                        val running = runningForCurrentChat(hasPending)
+                        val startedAt = startedAtForCurrentChat(current, hasPending)
                         if (chatId == chat) {
                             current.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) current.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                                 answer = answer,
                                 transcript = store.messages(chat),
                                 approvals = approvalsFor(chat),
@@ -627,8 +714,8 @@ class ChatViewModel(
                             )
                         } else {
                             current.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) current.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                             )
                         }
                     }
@@ -641,6 +728,7 @@ class ChatViewModel(
                 if (generation == runGeneration) {
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     val chat = targetChat
                     _state.update { current ->
                         val transcript = if (chat != null && chatId == chat) {
@@ -649,8 +737,8 @@ class ChatViewModel(
                             current.transcript
                         }
                         current.copy(
-                            isRunning = hasPending,
-                            runStartedAt = if (hasPending) current.runStartedAt else 0L,
+                            isRunning = runningForCurrentChat(hasPending),
+                            runStartedAt = startedAtForCurrentChat(current, hasPending),
                             transcript = transcript,
                             approvals = if (chat != null && chatId == chat) approvalsFor(chat) else current.approvals,
                             feed = if (chat != null && chatId == chat) {
@@ -666,20 +754,126 @@ class ChatViewModel(
                 if (!completed && generation == runGeneration && _state.value.isRunning) {
                     if (job === self) job = null
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (!hasPending) foregroundRunStartedAt = 0L
                     val chat = targetChat
                     _state.update {
                         it.copy(
-                            isRunning = hasPending,
-                            runStartedAt = if (hasPending) it.runStartedAt else 0L,
+                            isRunning = runningForCurrentChat(hasPending),
+                            runStartedAt = startedAtForCurrentChat(it, hasPending),
                             feed = if (chat != null && chatId == chat) it.feed + FeedItem.Aborted else it.feed,
                         )
                     }
                     if (hasPending) promoteNextContinuation()
                 } else if (job === self) {
                     job = null
+                    if (pendingContinuations.isEmpty()) foregroundRunStartedAt = 0L
                 }
             }
         }
+    }
+
+    /**
+     * Starts a spawned helper's first run as a tracked background run in the view model's scope.
+     * The run stays visible from the helper chat, rejects sends there while it owns the thread,
+     * and is cancelled by Stop without depending on the activity lifecycle.
+     */
+    fun startSpawnedRun(threadId: Long, task: String): Job {
+        val chainFactory = newTurnChain ?: error("turn chain is not configured")
+        val handle = SpawnedRun(threadId, SystemClock.elapsedRealtime())
+        val work = scope.launch(start = CoroutineStart.LAZY) {
+            var lastTool = "tool"
+            var finalAnswer: String? = null
+            var failure: String? = null
+            try {
+                val result = chainFactory(assist).run(
+                    threadId = threadId,
+                    prompt = task,
+                    saveUserMessage = false,
+                ) { event ->
+                    if (spawnedRuns[threadId] !== handle) return@run
+                    if (event is LoopEvent.ToolStarted) lastTool = event.name
+                    val updated = ChatUiState(feed = handle.feed, answer = handle.answer)
+                        .withEvent(event, lastTool)
+                    handle.feed = updated.feed
+                    handle.answer = updated.answer
+                    if (updated.interactUrl != null) handle.interactUrl = updated.interactUrl
+                    if (chatId == threadId) {
+                        _state.update { current ->
+                            current.copy(
+                                feed = handle.feed,
+                                answer = handle.answer,
+                                interactUrl = handle.interactUrl ?: current.interactUrl,
+                                isRunning = true,
+                                runStartedAt = handle.startedAt,
+                            )
+                        }
+                    }
+                }
+                finalAnswer = result.answers.lastOrNull()?.content
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = e.message ?: "run failed"
+            } finally {
+                if (spawnedRuns[threadId] === handle) {
+                    spawnedRuns.remove(threadId)
+                    if (chatId == threadId) {
+                        val transcript = if (store.threadExists(threadId)) {
+                            store.messages(threadId)
+                        } else {
+                            _state.value.transcript
+                        }
+                        val meta = metadata.forThread(store.thread(threadId))
+                        val approvals = approvalsFor(threadId)
+                        _state.update { current ->
+                            val running = hasForegroundWork()
+                            val startedAt = if (running) {
+                                foregroundRunStartedAt.takeIf { it > 0L } ?: current.runStartedAt
+                            } else {
+                                0L
+                            }
+                            current.copy(
+                                feed = if (failure != null) {
+                                    handle.feed + FeedItem.Failed(failure)
+                                } else {
+                                    handle.feed
+                                },
+                                answer = finalAnswer ?: handle.answer,
+                                transcript = transcript,
+                                approvals = approvals,
+                                speakerNames = meta.speakerNames,
+                                agentId = meta.agentId,
+                                agentName = meta.agentName,
+                                agentEmoji = meta.agentEmoji,
+                                agentColor = meta.agentColor,
+                                threadTitle = meta.threadTitle,
+                                isGroup = meta.isGroup,
+                                groupMemberNames = meta.groupMemberNames,
+                                modelId = meta.modelId,
+                                memberModelIds = meta.memberModelIds,
+                                isRunning = running,
+                                runStartedAt = startedAt,
+                            )
+                        }
+                    }
+                    if (pendingContinuations.isNotEmpty()) promoteNextContinuation()
+                }
+            }
+        }
+        handle.job = work
+        spawnedRuns[threadId] = handle
+        if (chatId == threadId) {
+            _state.update {
+                it.copy(
+                    isRunning = true,
+                    runStartedAt = handle.startedAt,
+                    feed = handle.feed,
+                    answer = handle.answer,
+                )
+            }
+        }
+        work.start()
+        return work
     }
 
     /**
@@ -730,24 +924,29 @@ class ChatViewModel(
                 failure = e.message ?: "run failed"
             } finally {
                 approvalJobs.remove(self)
-                if (job === self) job = null
+                val wasCurrent = job === self
+                if (wasCurrent) job = null
                 if (!handle.promoted) {
                     pendingContinuations.remove(handle)
+                    if (wasCurrent && pendingContinuations.isEmpty()) foregroundRunStartedAt = 0L
                     if (chatId == targetThread) reloadStateFromStore(targetThread)
                 } else if (handle.generation == runGeneration) {
                     val failed = (result as? ApprovalResult.Failed)?.message ?: failure
                     val completedAnswer = (result as? ApprovalResult.Completed)?.answer.orEmpty()
                     val hasPending = pendingContinuations.isNotEmpty()
+                    if (wasCurrent && !hasPending) foregroundRunStartedAt = 0L
                     _state.update { current ->
+                        val running = runningForCurrentChat(hasPending)
+                        val startedAt = startedAtForCurrentChat(current, hasPending)
                         if (chatId != targetThread) {
                             current.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) current.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                             )
                         } else {
                             current.copy(
-                                isRunning = hasPending,
-                                runStartedAt = if (hasPending) current.runStartedAt else 0L,
+                                isRunning = running,
+                                runStartedAt = startedAt,
                                 answer = completedAnswer,
                                 transcript = store.messages(targetThread),
                                 approvals = approvalsFor(targetThread),
@@ -766,13 +965,15 @@ class ChatViewModel(
             handle.promoted = true
             handle.gate.complete(Unit)
             job = work
+            val startedAt = SystemClock.elapsedRealtime()
+            foregroundRunStartedAt = startedAt
             _state.update {
                 it.copy(
                     isRunning = true,
                     answer = "",
                     feed = emptyList(),
                     interactUrl = null,
-                    runStartedAt = SystemClock.elapsedRealtime(),
+                    runStartedAt = startedAt,
                 )
             }
         } else {
@@ -789,16 +990,19 @@ class ChatViewModel(
         runGeneration++
         val activeRun = job
         val activeApprovals = activeApprovalJobs()
+        val activeSpawned = chatId?.let { spawnedRuns.remove(it) }
         job = null
+        foregroundRunStartedAt = 0L
         approvalJobs.clear()
         pendingContinuations.clear()
         // Cancel queued approval continuations before releasing the active chain's lock so they
         // cannot resume on the strength of the run cancellation.
         activeApprovals.forEach { it.cancel() }
         if (activeRun != null && activeApprovals.none { it === activeRun }) activeRun.cancel()
+        activeSpawned?.job?.cancel()
         assist.cancel()
         _state.update {
-            if (it.isRunning) {
+            if (it.isRunning || activeSpawned != null) {
                 it.copy(
                     isRunning = false,
                     runStartedAt = 0L,

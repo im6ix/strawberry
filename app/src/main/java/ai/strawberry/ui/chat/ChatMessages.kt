@@ -1,5 +1,6 @@
 package ai.strawberry.ui.chat
 
+import ai.strawberry.agent.Capability
 import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus
@@ -103,7 +104,7 @@ internal fun ApprovalCard(
     onOption: (String) -> Unit,
 ) {
     val proposal = remember(approval.id, approval.capability, approval.payload) {
-        if (approval.capability == "spawn_agent") SpawnProposal.fromJson(approval.payload) else null
+        if (approval.capability == Capability.SPAWN_AGENT.key) SpawnProposal.fromJson(approval.payload) else null
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
