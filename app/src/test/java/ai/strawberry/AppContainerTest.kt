@@ -7,6 +7,9 @@ import ai.strawberry.schedule.ScheduleMode
 import ai.strawberry.settings.FakeKeyProvider
 import android.Manifest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -83,5 +86,74 @@ class AppContainerTest {
             ),
             container.foregroundScheduleTools().map { it.name }.toSet(),
         )
+    }
+
+    @Test
+    fun `deleteAgent cancels owned schedules and refuses Strawberry`() {
+        val agents = container.agentStore
+        val strawberry = agents.strawberry()
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val study = agents.create("Study", "Quizzes.", "Track quizzes.")
+        val main = container.chatStore.mainThread(calendar.id)
+        val strawberrySchedule = container.scheduleStore.create(
+            chatId = container.chatStore.mainThread(strawberry.id).id,
+            title = "Strawberry job",
+            prompt = "Check",
+            kind = ScheduleKind.RECURRING,
+            cron = "0 9 * * *",
+            runAt = null,
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "model-a",
+            nextRunAt = 1000L,
+            baseline = null,
+            now = 100L,
+            agentId = strawberry.id,
+            threadId = container.chatStore.mainThread(strawberry.id).id,
+        )
+        val calendarSchedule = container.scheduleStore.create(
+            chatId = main.id,
+            title = "Calendar job",
+            prompt = "Check schedule",
+            kind = ScheduleKind.RECURRING,
+            cron = "0 9 * * *",
+            runAt = null,
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "model-a",
+            nextRunAt = 1000L,
+            baseline = null,
+            now = 100L,
+            agentId = calendar.id,
+            threadId = main.id,
+        )
+        val studySchedule = container.scheduleStore.create(
+            chatId = container.chatStore.mainThread(study.id).id,
+            title = "Study job",
+            prompt = "Check study",
+            kind = ScheduleKind.RECURRING,
+            cron = "0 9 * * *",
+            runAt = null,
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "model-a",
+            nextRunAt = 1000L,
+            baseline = null,
+            now = 100L,
+            agentId = study.id,
+            threadId = container.chatStore.mainThread(study.id).id,
+        )
+
+        assertFalse(container.deleteAgent(strawberry.id))
+        assertNotNull(agents.get(strawberry.id))
+        assertNotNull(container.scheduleStore.get(strawberrySchedule.id))
+
+        assertTrue(container.deleteAgent(calendar.id))
+        assertNull(agents.get(calendar.id))
+        assertNull(container.scheduleStore.get(calendarSchedule.id))
+        assertTrue(calendarSchedule.id in scheduler.cancelled)
+        assertNotNull(container.scheduleStore.get(strawberrySchedule.id))
+        assertNotNull(container.scheduleStore.get(studySchedule.id))
+        assertFalse(container.deleteAgent(999_999L))
     }
 }

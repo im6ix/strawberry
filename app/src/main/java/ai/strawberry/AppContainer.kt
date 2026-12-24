@@ -296,6 +296,28 @@ class AppContainer(
         notifier.cancelAll()
     }
 
+    /**
+     * Removes a non-supervisor agent: cancels its schedule wakeups and pending approvals,
+     * then lets the store remove threads, grants, memory, notes, and the agent row.
+     */
+    fun deleteAgent(agentId: Long): Boolean {
+        val agent = agentStore.get(agentId) ?: return false
+        if (agent.isSupervisor) return false
+        scheduleStore.list()
+            .filter { it.agentId == agentId }
+            .forEach { schedule ->
+                runCatching { approvalManager.cancelForSchedule(schedule.id, "agent deleted") }
+                runCatching { scheduler.cancel(schedule.id) }
+                scheduleStore.delete(schedule.id)
+            }
+        runCatching { approvalManager.cancelForAgent(agentId, "agent deleted") }
+        val deleted = chatStore.deleteAgent(agentId)
+        if (deleted) {
+            runCatching { chatEvents.notifyChanged(chatStore.strawberryAgentId()) }
+        }
+        return deleted
+    }
+
     val workerFactory: WorkerFactory = object : WorkerFactory() {
         override fun createWorker(
             appContext: Context,

@@ -133,6 +133,17 @@ class ApprovalStore(context: Context) {
     fun pendingForThread(threadId: Long): List<Approval> =
         forThread(threadId).filter { it.status == ApprovalStatus.PENDING }
 
+    fun forRequestingAgent(agentId: Long): List<Approval> =
+        helper.readableDatabase.query(
+            "approvals",
+            APPROVAL_COLUMNS,
+            "requesting_agent_id = ?",
+            arrayOf(agentId.toString()),
+            null,
+            null,
+            "id ASC",
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toApproval()) } }
+
     fun pending(): List<Approval> =
         helper.readableDatabase.query(
             "approvals",

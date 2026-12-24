@@ -125,7 +125,10 @@ class AgentStore(context: Context) {
         return checkNotNull(get(agent.id))
     }
 
-    /** Persistent capability grants are per agent + capability and never shared between agents. */
+    /**
+     * Permanent capability grants are per agent + capability and never shared between agents.
+     * (Removed with the agent row on deletion.)
+     */
     fun hasGrant(agentId: Long, capability: String): Boolean =
         helper.readableDatabase.rawQuery(
             "SELECT 1 FROM grants WHERE agent_id = ? AND capability = ? LIMIT 1",

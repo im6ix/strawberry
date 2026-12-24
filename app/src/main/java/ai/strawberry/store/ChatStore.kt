@@ -338,12 +338,7 @@ open class ChatStore(context: android.content.Context) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            RecallIndex.deleteThread(db, threadId)
-            db.delete("run_checkpoints", "thread_id = ?", arrayOf(threadId.toString()))
-            db.delete("approvals", "thread_id = ?", arrayOf(threadId.toString()))
-            db.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
-            db.delete("thread_members", "thread_id = ?", arrayOf(threadId.toString()))
-            db.delete("threads", "id = ?", arrayOf(threadId.toString()))
+            deleteThreadRows(db, threadId)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -425,6 +420,155 @@ open class ChatStore(context: android.content.Context) {
         attachmentPath: String? = null,
         attachmentMime: String? = null,
     ): Long = saveMessage(threadId, senderAgentId, role, content, attachmentPath, attachmentMime)
+
+    /**
+     * Deletes a non-supervisor agent and every row that would otherwise become orphaned:
+     * owned direct threads (and their recall entries/messages/approvals/checkpoints), empty
+     * groups left behind, group memberships, its grants, private memory, notes, and pending
+     * approvals it requested in surviving groups. Strawberry is never deletable.
+     */
+    fun deleteAgent(agentId: Long, now: Long = System.currentTimeMillis()): Boolean {
+        val db = writableDatabase
+        var exists = false
+        var supervisor = false
+        db.rawQuery(
+            "SELECT is_supervisor FROM agents WHERE id = ? LIMIT 1",
+            arrayOf(agentId.toString()),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                exists = true
+                supervisor = cursor.getInt(0) != 0
+            }
+        }
+        if (!exists || supervisor) return false
+
+        val directThreadIds = db.rawQuery(
+            "SELECT id FROM threads WHERE kind = ? AND owner_agent_id = ?",
+            arrayOf(ThreadKind.DIRECT.db(), agentId.toString()),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        val memberGroupIds = db.rawQuery(
+            "SELECT t.id FROM threads t JOIN thread_members m ON m.thread_id = t.id " +
+                "WHERE t.kind = ? AND m.agent_id = ?",
+            arrayOf(ThreadKind.GROUP.db(), agentId.toString()),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        val emptyGroupIds = memberGroupIds.filter { groupId ->
+            db.rawQuery(
+                "SELECT COUNT(*) FROM thread_members WHERE thread_id = ?",
+                arrayOf(groupId.toString()),
+            ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) <= 1 }
+        }
+        val threadsToDelete = (directThreadIds + emptyGroupIds).distinct()
+        val survivingGroupIds = memberGroupIds.filterNot { it in threadsToDelete }
+
+        // Notify the approval manager before rows disappear so notifications/background runs clear.
+        threadsToDelete.forEach { onBeforeThreadDelete?.invoke(it) }
+
+        db.beginTransaction()
+        try {
+            cancelAgentApprovalsInSurvivingGroups(db, agentId, survivingGroupIds, now)
+            threadsToDelete.forEach { deleteThreadRows(db, it) }
+            db.delete(
+                "thread_members",
+                "agent_id = ?",
+                arrayOf(agentId.toString()),
+            )
+            db.delete("grants", "agent_id = ?", arrayOf(agentId.toString()))
+            db.delete(
+                "memories",
+                "scope = ? AND agent_id = ?",
+                arrayOf(MemoryScope.AGENT.key, agentId.toString()),
+            )
+            db.delete("learning_notes", "agent_id = ?", arrayOf(agentId.toString()))
+            db.delete("agents", "id = ?", arrayOf(agentId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        threadsToDelete.forEach { onThreadDeleted?.invoke(it) }
+        return true
+    }
+
+    private fun cancelAgentApprovalsInSurvivingGroups(
+        db: SQLiteDatabase,
+        agentId: Long,
+        groupIds: List<Long>,
+        now: Long,
+    ) {
+        if (groupIds.isEmpty()) return
+        val placeholders = groupIds.joinToString(",") { "?" }
+        val args = arrayOf(agentId.toString()) + groupIds.map { it.toString() }
+        data class Row(
+            val id: Long,
+            val question: String,
+            val messageId: Long?,
+            val status: String,
+        )
+        val rows = db.rawQuery(
+            "SELECT id, question, message_id, status FROM approvals " +
+                "WHERE requesting_agent_id = ? AND thread_id IN ($placeholders)",
+            args,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        Row(
+                            id = cursor.getLong(0),
+                            question = cursor.getString(1).orEmpty(),
+                            messageId = if (cursor.isNull(2)) null else cursor.getLong(2),
+                            status = cursor.getString(3).orEmpty(),
+                        ),
+                    )
+                }
+            }
+        }
+        rows.forEach { row ->
+            val active = row.status.equals(ApprovalStatus.PENDING.db(), ignoreCase = true) ||
+                row.status.equals(ApprovalStatus.ANSWERED.db(), ignoreCase = true)
+            if (active) {
+                db.update(
+                    "approvals",
+                    ContentValues().apply {
+                        put("status", ApprovalStatus.CANCELLED.db())
+                        put("answer", Approval.OPTION_CANCEL)
+                        put("answered_at", now)
+                    },
+                    "id = ? AND status IN (?, ?)",
+                    arrayOf(
+                        row.id.toString(),
+                        ApprovalStatus.PENDING.db(),
+                        ApprovalStatus.ANSWERED.db(),
+                    ),
+                )
+                row.messageId?.let { messageId ->
+                    db.update(
+                        "messages",
+                        ContentValues().apply { put("content", "${row.question}\nCancelled") },
+                        "id = ?",
+                        arrayOf(messageId.toString()),
+                    )
+                }
+            }
+            db.update(
+                "run_checkpoints",
+                ContentValues().apply { put("status", CheckpointStatus.CANCELLED.db()) },
+                "approval_id = ? AND status IN (?, ?)",
+                arrayOf(
+                    row.id.toString(),
+                    CheckpointStatus.ACTIVE.db(),
+                    CheckpointStatus.RESUMED.db(),
+                ),
+            )
+        }
+    }
+
+    private fun deleteThreadRows(db: SQLiteDatabase, threadId: Long) {
+        RecallIndex.deleteThread(db, threadId)
+        db.delete("run_checkpoints", "thread_id = ?", arrayOf(threadId.toString()))
+        db.delete("approvals", "thread_id = ?", arrayOf(threadId.toString()))
+        db.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
+        db.delete("thread_members", "thread_id = ?", arrayOf(threadId.toString()))
+        db.delete("threads", "id = ?", arrayOf(threadId.toString()))
+    }
 
     fun deleteMessage(id: Long): List<Long> {
         val db = writableDatabase

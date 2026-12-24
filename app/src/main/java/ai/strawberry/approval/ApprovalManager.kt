@@ -141,6 +141,17 @@ class ApprovalManager(
         if (!wiredToStore) chatEvents.notifyChanged(threadId)
     }
 
+    /** Cancels pending/active approvals requested by an agent before its record is removed. */
+    fun cancelForAgent(agentId: Long, reason: String = "agent deleted") {
+        val now = clock.millis()
+        approvals.forRequestingAgent(agentId).forEach { approval ->
+            notifier.cancelApproval(approval.id)
+            val cancelled = approvals.cancelPendingOrActive(approval.id, now)
+            cleanupBackgroundCheckpoint(approval.id, reason, now)
+            if (cancelled != null) chatEvents.notifyChanged(approval.threadId)
+        }
+    }
+
     /** Cancels pending/unresumed parked approvals and runs belonging to a changed schedule. */
     fun cancelForSchedule(scheduleId: Long, reason: String = "schedule changed") {
         if (scheduleId <= 0L) return
