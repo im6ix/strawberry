@@ -147,7 +147,7 @@ fun HomeScreen(
                             if (summary.kind.equals("group", ignoreCase = true)) {
                                 onManageGroup(summary.id)
                             } else {
-                                onOpenAgent(summary.ownerAgentId ?: summary.id)
+                                summary.ownerAgentId?.let(onOpenAgent)
                             }
                         },
                     )
@@ -162,7 +162,7 @@ fun HomeScreen(
                         if (summary.kind.equals("group", ignoreCase = true)) {
                             onManageGroup(summary.id)
                         } else {
-                            onOpenAgent(summary.ownerAgentId ?: summary.id)
+                            summary.ownerAgentId?.let(onOpenAgent)
                         }
                     },
                 )

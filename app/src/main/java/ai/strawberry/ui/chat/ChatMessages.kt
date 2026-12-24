@@ -1,7 +1,5 @@
 package ai.strawberry.ui.chat
 
-import ai.strawberry.agent.ActivityEvent
-import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus

@@ -269,7 +269,7 @@ fun SettingsScreen(
             title = { Text("Clear chat history?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    "This removes every conversation and scheduled check stored on this device. This can't be undone.",
+                    "This removes every conversation and scheduled check stored on this device. Agents and memory stay. This can't be undone.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

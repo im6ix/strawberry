@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -233,6 +234,28 @@ class AppFlowTest {
         assertTrue(app.container.chatStore.messages(freshMain.id).isEmpty())
         compose.onNodeWithContentDescription("Open chat: Strawberry").performClick()
         compose.onNodeWithText("Ask Strawberry…").assertIsDisplayed()
+    }
+
+    @Test
+    fun `background delivery refreshes the open chat and home card`() {
+        val app = RuntimeEnvironment.getApplication() as StrawberryApp
+        val chatId = app.container.chatStore.summaries()
+            .first { it.title == "Weekend in Copenhagen" }.id
+        compose.onNodeWithContentDescription("Open chat: Weekend in Copenhagen").performClick()
+        app.container.chatStore.saveAgentMessage(
+            chatId,
+            app.container.agentStore.strawberry().id,
+            "assistant",
+            "Scheduled update: exam moved",
+        )
+        app.container.chatEvents.notifyChanged(chatId)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Scheduled update: exam moved")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Scheduled update: exam moved").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Scheduled update: exam moved").assertIsDisplayed()
     }
 
     @Test

@@ -145,6 +145,8 @@ class ApprovalManager(
     fun cancelForAgent(agentId: Long, reason: String = "agent deleted") {
         val now = clock.millis()
         approvals.forRequestingAgent(agentId).forEach { approval ->
+            val pending = approval.status == ApprovalStatus.PENDING
+            if (!pending && approvals.activeCheckpoint(approval.id) == null) return@forEach
             notifier.cancelApproval(approval.id)
             val cancelled = approvals.cancelPendingOrActive(approval.id, now)
             cleanupBackgroundCheckpoint(approval.id, reason, now)

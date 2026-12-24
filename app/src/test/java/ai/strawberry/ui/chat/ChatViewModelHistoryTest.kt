@@ -342,6 +342,27 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
     }
 
     @Test
+    fun `clearing local history before store clear stops the run without touching rows`() {
+        val store = ChatStore(RuntimeEnvironment.getApplication())
+        val chat = store.newChat()
+        store.saveMessage(chat, "user", "old question")
+        store.saveMessage(chat, "assistant", "old answer")
+        val vm = viewModel(store = store) { _ ->
+            AgentRunner { _, _, _, _ -> awaitCancellation() }
+        }
+        vm.open(chat)
+        vm.send("active question")
+        assertTrue(vm.state.value.isRunning)
+
+        vm.clearLocalHistoryBeforeStoreClear()
+
+        assertFalse(vm.state.value.isRunning)
+        assertNull(vm.state.value.chatId)
+        assertTrue(vm.state.value.transcript.isEmpty())
+        assertEquals(3, store.messages(chat).size)
+    }
+
+    @Test
     fun `stored default model seeds the session and new chats`() {
         val models = mutableListOf<String>()
         val vm = viewModel(defaultModel = { "kimi-k3" }) { _ ->

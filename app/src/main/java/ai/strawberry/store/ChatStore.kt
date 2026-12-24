@@ -458,14 +458,13 @@ open class ChatStore(context: android.content.Context) {
             ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) <= 1 }
         }
         val threadsToDelete = (directThreadIds + emptyGroupIds).distinct()
-        val survivingGroupIds = memberGroupIds.filterNot { it in threadsToDelete }
 
         // Notify the approval manager before rows disappear so notifications/background runs clear.
         threadsToDelete.forEach { onBeforeThreadDelete?.invoke(it) }
 
         db.beginTransaction()
         try {
-            cancelAgentApprovalsInSurvivingGroups(db, agentId, survivingGroupIds, now)
+            cancelAgentApprovals(db, agentId, now)
             threadsToDelete.forEach { deleteThreadRows(db, it) }
             db.delete(
                 "thread_members",
@@ -488,25 +487,22 @@ open class ChatStore(context: android.content.Context) {
         return true
     }
 
-    private fun cancelAgentApprovalsInSurvivingGroups(
+    private fun cancelAgentApprovals(
         db: SQLiteDatabase,
         agentId: Long,
-        groupIds: List<Long>,
         now: Long,
     ) {
-        if (groupIds.isEmpty()) return
-        val placeholders = groupIds.joinToString(",") { "?" }
-        val args = arrayOf(agentId.toString()) + groupIds.map { it.toString() }
         data class Row(
             val id: Long,
             val question: String,
             val messageId: Long?,
             val status: String,
+            val answeredAt: Long?,
         )
         val rows = db.rawQuery(
-            "SELECT id, question, message_id, status FROM approvals " +
-                "WHERE requesting_agent_id = ? AND thread_id IN ($placeholders)",
-            args,
+            "SELECT id, question, message_id, status, answered_at FROM approvals " +
+                "WHERE requesting_agent_id = ?",
+            arrayOf(agentId.toString()),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -516,37 +512,36 @@ open class ChatStore(context: android.content.Context) {
                             question = cursor.getString(1).orEmpty(),
                             messageId = if (cursor.isNull(2)) null else cursor.getLong(2),
                             status = cursor.getString(3).orEmpty(),
+                            answeredAt = if (cursor.isNull(4)) null else cursor.getLong(4),
                         ),
                     )
                 }
             }
         }
         rows.forEach { row ->
-            val active = row.status.equals(ApprovalStatus.PENDING.db(), ignoreCase = true) ||
-                row.status.equals(ApprovalStatus.ANSWERED.db(), ignoreCase = true)
-            if (active) {
+            val pending = row.status.equals(ApprovalStatus.PENDING.db(), ignoreCase = true)
+            val activeCheckpoint = db.rawQuery(
+                "SELECT 1 FROM run_checkpoints WHERE approval_id = ? AND status = ? LIMIT 1",
+                arrayOf(row.id.toString(), CheckpointStatus.ACTIVE.db()),
+            ).use { it.moveToFirst() }
+            if (!pending && !activeCheckpoint) return@forEach
+            db.update(
+                "approvals",
+                ContentValues().apply {
+                    put("status", ApprovalStatus.CANCELLED.db())
+                    put("answer", Approval.OPTION_CANCEL)
+                    put("answered_at", row.answeredAt ?: now)
+                },
+                "id = ?",
+                arrayOf(row.id.toString()),
+            )
+            row.messageId?.let { messageId ->
                 db.update(
-                    "approvals",
-                    ContentValues().apply {
-                        put("status", ApprovalStatus.CANCELLED.db())
-                        put("answer", Approval.OPTION_CANCEL)
-                        put("answered_at", now)
-                    },
-                    "id = ? AND status IN (?, ?)",
-                    arrayOf(
-                        row.id.toString(),
-                        ApprovalStatus.PENDING.db(),
-                        ApprovalStatus.ANSWERED.db(),
-                    ),
+                    "messages",
+                    ContentValues().apply { put("content", "${row.question}\nCancelled") },
+                    "id = ?",
+                    arrayOf(messageId.toString()),
                 )
-                row.messageId?.let { messageId ->
-                    db.update(
-                        "messages",
-                        ContentValues().apply { put("content", "${row.question}\nCancelled") },
-                        "id = ?",
-                        arrayOf(messageId.toString()),
-                    )
-                }
             }
             db.update(
                 "run_checkpoints",

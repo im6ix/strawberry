@@ -408,6 +408,18 @@ class ChatViewModel(
 
     /** Clears the live session too, so a cleared history cannot be repopulated or shown stale. */
     fun clearHistory() {
+        resetHistoryState(clearStore = true)
+    }
+
+    /**
+     * Stops active work and clears the visible session before Settings clears the store once;
+     * avoids a second clearAll that would invalidate freshly refreshed thread ids.
+     */
+    fun clearLocalHistoryBeforeStoreClear() {
+        resetHistoryState(clearStore = false)
+    }
+
+    private fun resetHistoryState(clearStore: Boolean) {
         stop()
         runGeneration++
         val remainingSpawned = spawnedRuns.values.toList()
@@ -415,7 +427,7 @@ class ChatViewModel(
         remainingSpawned.forEach { it.job?.cancel() }
         chatId = null
         pendingModelOverride = null
-        store.clearAll()
+        if (clearStore) store.clearAll()
         _state.update {
             val emptyMeta = metadata.forThread(null)
             ChatUiState(

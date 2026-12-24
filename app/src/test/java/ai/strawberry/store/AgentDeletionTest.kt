@@ -1,12 +1,6 @@
 package ai.strawberry.store
 
-import ai.strawberry.agent.RunContext
-import ai.strawberry.agent.RunInfo
 import android.app.Application
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneOffset
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,7 +22,6 @@ class AgentDeletionTest {
     private lateinit var store: ChatStore
     private lateinit var approvals: ApprovalStore
     private lateinit var memories: MemoryStore
-    private val clock: Clock = Clock.fixed(Instant.parse("2026-12-23T09:30:00Z"), ZoneOffset.UTC)
 
     @Before
     fun setUp() {
@@ -122,6 +115,27 @@ class AgentDeletionTest {
         // Deleted thread content is gone from recall.
         assertTrue(store.searchHistory(strawberry.id, "unique deleted phrase").isEmpty())
         assertEquals(listOf("Study stays"), store.messages(studyMain.id).map { it.content })
+    }
+
+    @Test
+    fun `deleting an agent cancels pending approvals outside groups but keeps completed answers`() {
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val study = agents.create("Study", "Quizzes.", "Track quizzes.")
+        val studyMain = store.mainThread(study.id)
+        val pending = pendingApproval(studyMain.id, calendar.id, "Pending question")
+        val completed = pendingApproval(studyMain.id, calendar.id, "Completed question")
+        approvals.answer(completed.id, "Yes", now = 2_000L)
+        approvals.markCheckpoint(completed.id, CheckpointStatus.RESUMED)
+
+        assertTrue(store.deleteAgent(calendar.id))
+
+        val cancelled = approvals.get(pending.id)!!
+        assertEquals(ApprovalStatus.CANCELLED, cancelled.status)
+        assertEquals(CheckpointStatus.CANCELLED, approvals.checkpointForApproval(pending.id)!!.status)
+        val kept = approvals.get(completed.id)!!
+        assertEquals(ApprovalStatus.ANSWERED, kept.status)
+        assertEquals("Yes", kept.answer)
+        assertEquals(CheckpointStatus.RESUMED, approvals.checkpointForApproval(completed.id)!!.status)
     }
 
     @Test

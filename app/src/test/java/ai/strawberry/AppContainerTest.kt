@@ -5,6 +5,10 @@ import ai.strawberry.schedule.FakeScheduleScheduler
 import ai.strawberry.schedule.ScheduleKind
 import ai.strawberry.schedule.ScheduleMode
 import ai.strawberry.settings.FakeKeyProvider
+import ai.strawberry.store.Approval
+import ai.strawberry.store.ApprovalKind
+import ai.strawberry.store.ApprovalStatus
+import ai.strawberry.store.CheckpointStatus
 import android.Manifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,5 +159,36 @@ class AppContainerTest {
         assertNotNull(container.scheduleStore.get(strawberrySchedule.id))
         assertNotNull(container.scheduleStore.get(studySchedule.id))
         assertFalse(container.deleteAgent(999_999L))
+    }
+
+    @Test
+    fun `deleteAgent cancels pending approvals requested by it but preserves completed answers`() {
+        val agents = container.agentStore
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val study = agents.create("Study", "Quizzes.", "Track quizzes.")
+        val studyMain = container.chatStore.mainThread(study.id)
+        fun approval(question: String): Approval = container.approvalStore.createPending(
+            threadId = studyMain.id,
+            requestingAgentId = calendar.id,
+            kind = ApprovalKind.ASK_USER,
+            capability = null,
+            toolName = "ask_user",
+            toolCallId = "call",
+            question = question,
+            options = listOf("Yes"),
+            expiresAt = 100_000L,
+            now = 100L,
+        ) { "{}" }
+        val pending = approval("Pending?")
+        val completed = approval("Completed?")
+        container.approvalStore.answer(completed.id, "Yes", now = 200L)
+        container.approvalStore.markCheckpoint(completed.id, CheckpointStatus.RESUMED)
+
+        assertTrue(container.deleteAgent(calendar.id))
+
+        assertEquals(ApprovalStatus.CANCELLED, container.approvalStore.get(pending.id)!!.status)
+        val kept = container.approvalStore.get(completed.id)!!
+        assertEquals(ApprovalStatus.ANSWERED, kept.status)
+        assertEquals("Yes", kept.answer)
     }
 }

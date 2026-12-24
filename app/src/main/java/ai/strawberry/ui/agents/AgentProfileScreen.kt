@@ -3,7 +3,6 @@ package ai.strawberry.ui.agents
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Agent
 import ai.strawberry.store.AgentAvatars
-import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.relativeTime
 import ai.strawberry.ui.components.AgentAvatar
 import ai.strawberry.ui.components.CircleIconButton

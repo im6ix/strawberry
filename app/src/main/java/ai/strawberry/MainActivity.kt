@@ -245,8 +245,7 @@ class MainActivity : ComponentActivity() {
             onApiKeySaved = refreshModels,
             onHistoryCleared = {
                 container.clearSchedules()
-                chatViewModel.clearHistory()
-                chatsViewModel.refresh()
+                chatViewModel.clearLocalHistoryBeforeStoreClear()
             },
         )
         lifecycleScope.launch {
