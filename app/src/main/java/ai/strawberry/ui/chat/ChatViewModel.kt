@@ -43,7 +43,7 @@ import kotlinx.coroutines.launch
  */
 class ChatViewModel(
     private val store: ChatStore,
-    private val newRunner: (AssistGateway) -> AgentRunner,
+    private val newRunner: ((AssistGateway) -> AgentRunner)? = null,
     private val assist: AssistSession,
     private val scope: CoroutineScope = MainScope(),
     private val defaultModel: () -> String = { ModelCatalog.defaultId },
@@ -434,6 +434,7 @@ class ChatViewModel(
             sendThroughTurnChain(prompt, attachments)
             return true
         }
+        val runner = newRunner ?: return false
         val chat = chatId?.takeIf { store.chatExists(it) } ?: store.newChat().also { chatId = it }
         val history = store.messages(chat)
             .filter { it.role == "user" || it.role == "assistant" }
@@ -472,7 +473,7 @@ class ChatViewModel(
             var lastTool = "tool"
             var completed = false
             try {
-                val answer = newRunner(assist).run(model, turn, history) { event ->
+                val answer = runner(assist).run(model, turn, history) { event ->
                     if (isActive && generation == runGeneration && chatId == chat) {
                         if (event is LoopEvent.ToolStarted) lastTool = event.name
                         _state.update { it.withEvent(event, lastTool) }

@@ -40,7 +40,11 @@ import androidx.compose.ui.unit.dp
 
 /** Settings: profile, agent credentials/model, fixed appearance, storage, and about. */
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
+fun SettingsScreen(
+    vm: SettingsViewModel,
+    onBack: () -> Unit,
+    onMemory: () -> Unit = {},
+) {
     val displayName by vm.displayName.collectAsState()
     val defaultModelId by vm.defaultModelId.collectAsState()
     val hasApiKey by vm.hasApiKey.collectAsState()
@@ -183,6 +187,29 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                         )
                         Spacer(Modifier.width(10.dp))
                         Chevron("⌄")
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    FocusRow(
+                        description = "Memory",
+                        onClick = onMemory,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Memory",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Shared facts and each agent's rules",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Chevron()
                     }
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 18.dp),

@@ -10,15 +10,20 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.util.TypedValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -174,6 +179,60 @@ class AppFlowTest {
         compose.onNodeWithText("Help needed").assertIsDisplayed()
         compose.onNodeWithText("cf.example").assertIsDisplayed()
         compose.onNodeWithTag("assist-chrome").assertIsDisplayed()
+    }
+
+    @Test
+    fun `settings opens memory and back returns to settings`() {
+        compose.onNodeWithContentDescription("Six, Account & settings").performClick()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
+        compose.onNodeWithContentDescription("Memory").performClick()
+        compose.onNodeWithText("Shared memory").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+    }
+
+    @Test
+    fun `home opens Strawberry profile and group management flows through the app`() {
+        compose.onAllNodesWithContentDescription("Open agent: Strawberry").onFirst().performClick()
+        compose.onNodeWithText("Built-in supervisor").assertIsDisplayed()
+        compose.onNodeWithText("Strawberry can't be deleted.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("RECENT CHATS").assertIsDisplayed()
+
+        compose.onNodeWithContentDescription("New group").performClick()
+        compose.onNode(hasText("Strawberry") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNodeWithText("Create group").performClick()
+        compose.onNodeWithText("Group chat").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Manage group: Strawberry").performClick()
+        compose.onNodeWithContentDescription("Group title").performTextClearance()
+        compose.onNodeWithContentDescription("Group title").performTextInput("Team")
+        compose.onNodeWithContentDescription("Save group title").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Team").assertIsDisplayed()
+    }
+
+    @Test
+    fun `clearing history from settings keeps agents and returns home cleanly`() {
+        val app = RuntimeEnvironment.getApplication() as StrawberryApp
+        val helper = app.container.agentStore.create("University", "Portal.", "Check daily.")
+        val helperMain = app.container.chatStore.mainThread(helper.id)
+        app.container.chatStore.saveMessage(helperMain.id, "user", "Check the portal")
+        app.container.chatStore.saveAgentMessage(helperMain.id, helper.id, "assistant", "All quiet.")
+
+        compose.onNodeWithContentDescription("Six, Account & settings").performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
+        compose.onNodeWithText("Clear chat history").performClick()
+        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+
+        assertTrue(app.container.agentStore.get(helper.id) != null)
+        assertTrue(app.container.chatStore.summaries().isEmpty())
+        val freshMain = app.container.chatStore.mainThread(helper.id)
+        assertTrue(app.container.chatStore.messages(freshMain.id).isEmpty())
+        compose.onNodeWithContentDescription("Open chat: Strawberry").performClick()
+        compose.onNodeWithText("Ask Strawberry…").assertIsDisplayed()
     }
 
     @Test

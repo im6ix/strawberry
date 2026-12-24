@@ -198,4 +198,19 @@ class SettingsScreenTest {
 
         assertEquals(1, backs)
     }
+
+    @Test
+    fun `memory row opens the memory screen`() {
+        var opened = 0
+        compose.setContent {
+            StrawberryTheme {
+                SettingsScreen(viewModel(), onBack = {}, onMemory = { opened++ })
+            }
+        }
+
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
+        compose.onNodeWithContentDescription("Memory").performClick()
+
+        assertEquals(1, opened)
+    }
 }

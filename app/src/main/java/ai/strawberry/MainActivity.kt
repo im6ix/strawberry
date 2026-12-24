@@ -1,12 +1,7 @@
 package ai.strawberry
 
 import ai.strawberry.agent.AgentDeriver
-import ai.strawberry.agent.AgentLoop
 import ai.strawberry.agent.GroupRouter
-import ai.strawberry.agent.PageCache
-import ai.strawberry.agent.RunInfo
-import ai.strawberry.agent.SystemPrompt
-import ai.strawberry.agent.ToolRegistry
 import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.assist.AssistCoordinator
 import ai.strawberry.browse.AndroidWebViewEngine
@@ -25,15 +20,20 @@ import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
+import ai.strawberry.ui.agents.AgentProfileScreen
+import ai.strawberry.ui.agents.AgentProfileViewModel
+import ai.strawberry.ui.agents.GroupManagementScreen
+import ai.strawberry.ui.agents.GroupManagementViewModel
 import ai.strawberry.ui.assist.AssistScreen
 import ai.strawberry.ui.assist.AssistSessionImpl
-import ai.strawberry.ui.chat.AgentRunner
 import ai.strawberry.ui.chat.ChatScreen
 import ai.strawberry.ui.chat.ChatViewModel
 import ai.strawberry.ui.chat.FeedItem
 import ai.strawberry.ui.chat.spawnStarterFor
 import ai.strawberry.ui.home.ChatsViewModel
 import ai.strawberry.ui.home.HomeScreen
+import ai.strawberry.ui.memory.MemoryScreen
+import ai.strawberry.ui.memory.MemoryViewModel
 import ai.strawberry.ui.settings.SettingsScreen
 import ai.strawberry.ui.settings.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
@@ -69,7 +69,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /** Top-level destinations; plain state navigation, no navigation library. */
-enum class Screen { Home, Chat, Assist, Settings }
+enum class Screen { Home, Chat, Assist, Settings, Memory, AgentProfile, GroupManagement }
 
 /**
  * Single-activity Compose shell with the shared object graph.
@@ -93,6 +93,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var chatViewModel: ChatViewModel
     private lateinit var chatsViewModel: ChatsViewModel
     private lateinit var settingsViewModel: SettingsViewModel
+    private lateinit var memoryViewModel: MemoryViewModel
+
+    private var selectedAgentId by mutableStateOf<Long?>(null)
+    private var selectedGroupId by mutableStateOf<Long?>(null)
+    private var profileReturnScreen by mutableStateOf(Screen.Home)
+    private var groupReturnScreen by mutableStateOf(Screen.Home)
+    private var agentProfileViewModel: AgentProfileViewModel? = null
+    private var groupManagementViewModel: GroupManagementViewModel? = null
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -197,32 +205,6 @@ class MainActivity : ComponentActivity() {
 
         chatViewModel = ChatViewModel(
             store = store,
-            newRunner = { gateway ->
-                // Fresh loop and cache per send: the cache is run state, never session state.
-                val cache = PageCache()
-                val fetch = FetchEngine(fast, engine, ChallengeDetector(), cache, gateway)
-                val registry = ToolRegistry(
-                    listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)) +
-                        container.foregroundScheduleTools(
-                            onScheduleCreated = { requestNotificationPermissionIfNeeded() },
-                        ) + container.foregroundCalendarTools(),
-                )
-                val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
-                val loop = AgentLoop(
-                    client = client,
-                    registry = registry,
-                    cache = cache,
-                    systemPrompt = SystemPrompt.text(container.clock.instant().atZone(container.zone)),
-                    runInfo = { model ->
-                        RunInfo(
-                            chatId = chatViewModel.state.value.chatId,
-                            modelId = model,
-                            clock = container.clock,
-                        )
-                    },
-                )
-                AgentRunner { model, turn, history, emit -> loop.run(model, turn, history, emit) }
-            },
             assist = AssistSessionImpl(engine, coordinator),
             defaultModel = defaultModel,
             agents = container.agentStore,
@@ -253,6 +235,7 @@ class MainActivity : ComponentActivity() {
         refreshModels()
 
         chatsViewModel = ChatsViewModel(store, lifecycleScope, prefs, container.agentStore)
+        memoryViewModel = MemoryViewModel(container.memoryStore, container.agentStore, lifecycleScope)
         settingsViewModel = SettingsViewModel(
             prefs = prefs,
             secure = secure,
@@ -263,6 +246,7 @@ class MainActivity : ComponentActivity() {
             onHistoryCleared = {
                 container.clearSchedules()
                 chatViewModel.clearHistory()
+                chatsViewModel.refresh()
             },
         )
         lifecycleScope.launch {
@@ -335,6 +319,8 @@ class MainActivity : ComponentActivity() {
                                 chatViewModel.open(id)
                                 screen = Screen.Chat
                             },
+                            onOpenAgent = { id -> openAgentProfile(id, Screen.Home) },
+                            onManageGroup = { id -> openGroupManagement(id, Screen.Home) },
                         )
                         Screen.Chat -> ChatScreen(
                             vm = chatViewModel,
@@ -348,6 +334,14 @@ class MainActivity : ComponentActivity() {
                             onOpenBrowser = {
                                 browserLoad = true
                                 browserUrl = lastVisitedUrl(chatState.feed) ?: ""
+                            },
+                            onManage = {
+                                val current = chatState
+                                if (current.isGroup) {
+                                    current.chatId?.let { openGroupManagement(it, Screen.Chat) }
+                                } else {
+                                    current.agentId?.let { openAgentProfile(it, Screen.Chat) }
+                                }
                             },
                         )
                         Screen.Assist -> if (browserUrl == null) {
@@ -369,7 +363,50 @@ class MainActivity : ComponentActivity() {
                         Screen.Settings -> SettingsScreen(
                             vm = settingsViewModel,
                             onBack = { screen = Screen.Home },
+                            onMemory = {
+                                memoryViewModel.refresh()
+                                screen = Screen.Memory
+                            },
                         )
+                        Screen.Memory -> MemoryScreen(
+                            vm = memoryViewModel,
+                            onBack = {
+                                settingsViewModel.refresh()
+                                screen = Screen.Settings
+                            },
+                        )
+                        Screen.AgentProfile -> agentProfileViewModel?.let { vm ->
+                            val returnTo = profileReturnScreen
+                            AgentProfileScreen(
+                                vm = vm,
+                                onBack = {
+                                    chatsViewModel.refresh()
+                                    if (returnTo == Screen.Chat) {
+                                        chatViewModel.state.value.chatId
+                                            ?.let(chatViewModel::refreshFromStore)
+                                    }
+                                    screen = returnTo
+                                },
+                                onOpenThread = { id ->
+                                    chatViewModel.open(id)
+                                    screen = Screen.Chat
+                                },
+                                onDeleted = { handleAgentDeleted() },
+                            )
+                        }
+                        Screen.GroupManagement -> groupManagementViewModel?.let { vm ->
+                            val returnTo = groupReturnScreen
+                            GroupManagementScreen(
+                                vm = vm,
+                                onBack = {
+                                    chatsViewModel.refresh()
+                                    if (returnTo == Screen.Chat) {
+                                        selectedGroupId?.let(chatViewModel::refreshFromStore)
+                                    }
+                                    screen = returnTo
+                                },
+                            )
+                        }
                     }
 
                     // Manual in-app browser over the current screen: the run keeps going behind
@@ -405,6 +442,48 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (::container.isInitialized) container.presence.setForeground(false)
+    }
+
+    private fun openAgentProfile(agentId: Long, from: Screen) {
+        selectedAgentId = agentId
+        profileReturnScreen = from
+        agentProfileViewModel = AgentProfileViewModel(
+            agentId = agentId,
+            agents = container.agentStore,
+            store = container.chatStore,
+            scope = lifecycleScope,
+            onDeleteAgent = { id -> container.deleteAgent(id) },
+        )
+        screen = Screen.AgentProfile
+    }
+
+    private fun openGroupManagement(threadId: Long, from: Screen) {
+        selectedGroupId = threadId
+        groupReturnScreen = from
+        groupManagementViewModel = GroupManagementViewModel(
+            threadId = threadId,
+            store = container.chatStore,
+            agents = container.agentStore,
+            scope = lifecycleScope,
+        )
+        screen = Screen.GroupManagement
+    }
+
+    private fun handleAgentDeleted() {
+        val deletedId = selectedAgentId
+        val chatState = chatViewModel.state.value
+        val currentChat = chatState.chatId
+        val ownedChatGone = deletedId != null && chatState.agentId == deletedId
+        val threadGone = currentChat != null && !container.chatStore.threadExists(currentChat)
+        if (ownedChatGone || threadGone) chatViewModel.stop()
+        if (currentChat != null && container.chatStore.threadExists(currentChat)) {
+            chatViewModel.refreshFromStore(currentChat)
+        }
+        chatsViewModel.refresh()
+        settingsViewModel.refresh()
+        agentProfileViewModel = null
+        selectedAgentId = null
+        screen = Screen.Home
     }
 
     override fun onNewIntent(intent: Intent) {

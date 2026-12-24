@@ -4,6 +4,7 @@ import ai.strawberry.net.ModelCatalog
 import ai.strawberry.net.ModelInfo
 import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.SecurePrefs
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import android.content.Context
 import android.content.SharedPreferences
@@ -156,5 +157,25 @@ class SettingsViewModelTest {
 
         assertFalse(image.exists())
         assertTrue(dir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `clear history preserves agents and recreates their empty main threads`() {
+        val agents = AgentStore(app)
+        val helper = agents.create("University", "Checks the portal.", "Check daily.")
+        val oldMain = store.mainThread(helper.id)
+        store.saveMessage(oldMain.id, "user", "Check the portal")
+        store.saveAgentMessage(oldMain.id, helper.id, "assistant", "All quiet.")
+        val vm = viewModel()
+
+        vm.clearHistory()
+
+        assertTrue(store.summaries().isEmpty())
+        val preserved = agents.get(helper.id)
+        assertTrue(preserved != null)
+        val freshMain = store.mainThread(helper.id)
+        assertFalse(freshMain.id == oldMain.id)
+        assertTrue(freshMain.isMain)
+        assertTrue(store.messages(freshMain.id).isEmpty())
     }
 }
