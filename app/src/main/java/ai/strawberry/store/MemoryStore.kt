@@ -244,19 +244,21 @@ class MemoryStore private constructor(
     /**
      * Atomically replaces the curated shared memory and each processed agent's own memory,
      * then consumes the processed notes. Any failure rolls everything back so notes stay pending.
+     * Explicit entries updated after [snapshotAt] are preserved against sweep deletion or edits.
      */
     fun applySweep(
         agentMemories: Map<Long, List<String>>,
         shared: List<String>,
         consumedNoteIds: Collection<Long>,
         now: Long = System.currentTimeMillis(),
+        snapshotAt: Long = now,
     ) {
         val db = writable
         db.beginTransaction()
         try {
-            replaceScopeIn(db, MemoryScope.SHARED, null, shared, now)
+            replaceScopeIn(db, MemoryScope.SHARED, null, shared, now, snapshotAt)
             agentMemories.forEach { (agentId, texts) ->
-                if (agentId > 0L) replaceScopeIn(db, MemoryScope.AGENT, agentId, texts, now)
+                if (agentId > 0L) replaceScopeIn(db, MemoryScope.AGENT, agentId, texts, now, snapshotAt)
             }
             markConsumedIn(db, consumedNoteIds.distinct(), now)
             db.setTransactionSuccessful()
@@ -271,14 +273,24 @@ class MemoryStore private constructor(
         agentId: Long?,
         desiredTexts: List<String>,
         now: Long,
+        snapshotAt: Long,
     ) {
         val desired = desiredTexts.mapNotNull { cleanText(it) }
             .distinctBy { normalize(it) }
         val existing = queryEntriesIn(db, scope, agentId)
-        val unmatched = existing.associateBy { normalize(it.text) }.toMutableMap()
-        val keptIds = mutableSetOf<Long>()
+        val protected = existing.filter {
+            it.source == MemorySource.EXPLICIT && it.updatedAt > snapshotAt
+        }
+        val protectedIds = protected.map { it.id }.toSet()
+        val protectedKeys = protected.map { normalize(it.text) }.toSet()
+        val unmatched = existing
+            .filter { it.id !in protectedIds }
+            .associateBy { normalize(it.text) }
+            .toMutableMap()
+        val keptIds = protectedIds.toMutableSet()
         desired.forEach { text ->
             val key = normalize(text)
+            if (key in protectedKeys) return@forEach
             val match = unmatched.remove(key)
             if (match != null) {
                 keptIds += match.id

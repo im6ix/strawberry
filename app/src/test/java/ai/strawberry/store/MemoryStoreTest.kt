@@ -64,6 +64,44 @@ class MemoryStoreTest {
     }
 
     @Test
+    fun `applySweep preserves explicit entries updated after snapshot`() {
+        val calendar = agents.create("Calendar", "Events.", "Track exams.")
+        val staleShared = memories.remember(MemoryScope.SHARED, null, "Old shared.", now = 100)!!
+        val freshShared = memories.remember(MemoryScope.SHARED, null, "Fresh shared.", now = 1_500)!!
+        val staleRule = memories.remember(MemoryScope.AGENT, calendar.id, "Old rule.", now = 100)!!
+        val editedRule = memories.remember(MemoryScope.AGENT, calendar.id, "Ante rule.", now = 100)!!
+        val freshRule = memories.remember(MemoryScope.AGENT, calendar.id, "Fresh rule.", now = 1_500)!!
+        memories.update(editedRule.id, "Edited rule.", now = 1_600)
+
+        memories.applySweep(
+            agentMemories = mapOf(calendar.id to listOf("Curated rule.", "FRESH RULE.")),
+            shared = listOf("Curated shared."),
+            consumedNoteIds = emptyList(),
+            now = 2_000,
+            snapshotAt = 1_000,
+        )
+
+        val shared = memories.sharedEntries()
+        assertEquals(setOf("Fresh shared.", "Curated shared."), shared.map { it.text }.toSet())
+        assertNull(memories.entry(staleShared.id))
+        assertEquals(freshShared.id, shared.first { it.text == "Fresh shared." }.id)
+        assertEquals(MemorySource.EXPLICIT, shared.first { it.text == "Fresh shared." }.source)
+        assertEquals(MemorySource.SWEEP, shared.first { it.text == "Curated shared." }.source)
+
+        val own = memories.agentEntries(calendar.id)
+        assertEquals(
+            setOf("Edited rule.", "Fresh rule.", "Curated rule."),
+            own.map { it.text }.toSet(),
+        )
+        assertNull(memories.entry(staleRule.id))
+        assertEquals("Edited rule.", memories.entry(editedRule.id)?.text)
+        val keptFresh = own.first { it.id == freshRule.id }
+        assertEquals("Fresh rule.", keptFresh.text)
+        assertEquals(1_500L, keptFresh.updatedAt)
+        assertEquals(MemorySource.SWEEP, own.first { it.text == "Curated rule." }.source)
+    }
+
+    @Test
     fun `learning notes stay pending until sweep applies memory transactionally`() {
         val calendar = agents.create("Calendar", "Events.", "Track exams.")
         memories.remember(MemoryScope.SHARED, calendar.id, "Favorite color is red.", now = 10)

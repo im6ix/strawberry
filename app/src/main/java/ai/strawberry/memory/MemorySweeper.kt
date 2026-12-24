@@ -55,6 +55,7 @@ class MemorySweeper(
             null
         } ?: return MemorySweepResult.Failed("No API key is saved.")
 
+        val snapshotAt = now()
         val grouped = pending.groupBy { it.agentId }
         val agentUpdates = linkedMapOf<Long, List<String>>()
         val sharedLearnings = mutableListOf<String>()
@@ -99,6 +100,7 @@ class MemorySweeper(
                 shared = sharedMemory,
                 consumedNoteIds = consumedIds,
                 now = now(),
+                snapshotAt = snapshotAt,
             )
             MemorySweepResult.Completed(
                 agentsProcessed = processed,

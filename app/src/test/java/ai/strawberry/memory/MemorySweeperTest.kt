@@ -104,6 +104,32 @@ class MemorySweeperTest {
     }
 
     @Test
+    fun `explicit writes during a sweep survive apply without losing pending notes`() = runBlocking {
+        val calendar = agents.create("Calendar", "Manages events.", "Track exams.")
+        memories.remember(MemoryScope.SHARED, null, "Old shared fact.", now = 10)
+        memories.addNote(calendar.id, 1L, "Learning.", now = 20)
+        val raceModel = object : ChatModel {
+            var calls = 0
+
+            override suspend fun streamChat(req: ChatRequest, onEvent: (StreamEvent) -> Unit): ChatResult {
+                calls++
+                return if (calls == 1) {
+                    memories.remember(MemoryScope.SHARED, null, "Remembered mid-sweep.", now = 1_500)
+                    ChatResult("""{"shared":[],"agent_memory":[]}""", emptyList())
+                } else {
+                    ChatResult("""{"shared":[]}""", emptyList())
+                }
+            }
+        }
+
+        val result = sweeper(raceModel).sweep()
+
+        assertTrue(result is MemorySweepResult.Completed)
+        assertTrue(memories.pendingNotes().isEmpty())
+        assertEquals(listOf("Remembered mid-sweep."), memories.sharedEntries().map { it.text })
+    }
+
+    @Test
     fun `failed agent pass leaves notes pending and memory untouched`() = runBlocking {
         val calendar = agents.create("Calendar", "Manages events.", "Track exams.")
         memories.remember(MemoryScope.SHARED, null, "Keep me.", now = 10)
