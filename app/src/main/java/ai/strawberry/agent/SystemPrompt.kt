@@ -80,6 +80,10 @@ ${guidance()}
 - Use scope "agent" for job knowledge and rules specific to your own work (for example "Calendar: exams red, quizzes green" or a portal workflow). Your own memory is private to you and is never shown to other agents.
 - Remember only durable facts and rules, never transient chatter or one-off results. Keep entries short and standalone.
 - Your shared memory and your own memory are included in the Memory section of this prompt. If the user tells you something durable to remember, call remember right away."""
+        val calendarGuidance = """Calendar
+- You can inspect calendars and events with calendar_list / calendar_events and create, update, or delete events with the calendar tools when the user asks.
+- Calendar reads and writes are permission-gated and also need the phone's calendar permission. Use the user's own color rules from your memory when choosing event colors.
+- If a calendar provider ignores per-event colors, the calendar tools automatically fall back to a dedicated color-group calendar; use colorGroup (for example Exams or Quizzes) to keep those groups clear and mention the mechanism reported by the tool."""
         val supervisorSpawning = if (agent.isSupervisor && delegationAvailable) {
             """- When the user describes an ongoing, recurring, or specialist need that no existing teammate covers (for example "this is my uni website, check it daily, send me a message and add what's important to my calendar"), recognize that it needs a dedicated specialist agent and call spawn_agent.
 - If a suitable agent already exists in the team directory, delegate the job to that agent in this chat with delegate instead of creating another agent.
@@ -110,6 +114,7 @@ $directory
 $delegation
 $recall
 $memoryGuidance
+$calendarGuidance
 $spawning
 
 ${guidance()}

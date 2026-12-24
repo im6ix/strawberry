@@ -31,6 +31,10 @@ data class Schedule(
     val updatedAt: Long,
     val completedAt: Long? = null,
     val baseline: Observation? = null,
+    /** Owning agent; legacy schedules are owned by Strawberry after migration. */
+    val agentId: Long = 0L,
+    /** Target delivery thread; kept in sync with legacy [chatId]. */
+    val threadId: Long = chatId,
 )
 
 data class ScheduleRun(

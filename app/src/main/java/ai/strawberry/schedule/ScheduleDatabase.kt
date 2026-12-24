@@ -15,6 +15,8 @@ internal class ScheduleDatabase(context: Context) :
             "CREATE TABLE schedules (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                 "chat_id INTEGER NOT NULL, " +
+                "agent_id INTEGER, " +
+                "thread_id INTEGER, " +
                 "title TEXT NOT NULL, " +
                 "prompt TEXT NOT NULL, " +
                 "kind TEXT NOT NULL, " +
@@ -53,7 +55,48 @@ internal class ScheduleDatabase(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            if (!hasColumn(db, "schedules", "agent_id")) {
+                db.execSQL("ALTER TABLE schedules ADD COLUMN agent_id INTEGER")
+            }
+            if (!hasColumn(db, "schedules", "thread_id")) {
+                db.execSQL("ALTER TABLE schedules ADD COLUMN thread_id INTEGER")
+            }
+        }
+    }
+
+    fun hasLegacyOwnershipRows(): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM schedules WHERE agent_id IS NULL OR thread_id IS NULL LIMIT 1",
+            null,
+        ).use { it.moveToFirst() }
+
+    fun backfillOwnership(strawberryId: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "UPDATE schedules SET thread_id = chat_id WHERE thread_id IS NULL",
+            )
+            db.execSQL(
+                "UPDATE schedules SET agent_id = ? WHERE agent_id IS NULL",
+                arrayOf(strawberryId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == column) found = true
+            }
+            found
+        }
 
     fun getSchedule(id: Long): Schedule? =
         readableDatabase.query("schedules", null, "id = ?", arrayOf(id.toString()), null, null, null)
@@ -105,12 +148,14 @@ internal class ScheduleDatabase(context: Context) :
 
     private companion object {
         const val DB_NAME = "strawberry_schedules.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
     }
 }
 
 internal fun Schedule.toValues(): ContentValues = ContentValues().apply {
-    put("chat_id", chatId)
+    put("chat_id", threadId)
+    put("agent_id", agentId)
+    put("thread_id", threadId)
     put("title", title)
     put("prompt", prompt)
     put("kind", kind.db())
@@ -182,6 +227,8 @@ internal fun Cursor.toSchedule(): Schedule {
         updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
         completedAt = getLongOrNull("completed_at"),
         baseline = baseline,
+        agentId = getLongOrNull("agent_id") ?: 0L,
+        threadId = getLongOrNull("thread_id") ?: getLong(getColumnIndexOrThrow("chat_id")),
     )
 }
 

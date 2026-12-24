@@ -13,6 +13,9 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
+import ai.strawberry.calendar.AndroidCalendarGateway
+import ai.strawberry.calendar.AndroidCalendarPermissions
+import ai.strawberry.calendar.CalendarGateway
 import ai.strawberry.memory.LearningNoteExtractor
 import ai.strawberry.memory.MemorySweepScheduler
 import ai.strawberry.memory.MemorySweepWorker
@@ -47,6 +50,7 @@ import ai.strawberry.tools.SchedulePauseTool
 import ai.strawberry.tools.ScheduleUpdateTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
+import ai.strawberry.tools.calendarTools
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.work.ListenableWorker
@@ -70,6 +74,7 @@ class AppContainer(
     private val approvalWorkSchedulerOverride: ApprovalWorkScheduler? = null,
     private val modelFactory: ((String, String) -> ChatModel)? = null,
     private val memorySweepSchedulerOverride: MemorySweepScheduler? = null,
+    private val calendarGatewayOverride: CalendarGateway? = null,
 ) {
     val appContext: Context = context.applicationContext
     val prefs: SharedPreferences =
@@ -80,6 +85,9 @@ class AppContainer(
     val approvalStore: ApprovalStore = ApprovalStore(appContext)
     val scheduleStore: ScheduleStore = ScheduleStore(appContext)
     val memoryStore: MemoryStore = MemoryStore(appContext)
+    val calendarPermissions: AndroidCalendarPermissions = AndroidCalendarPermissions(appContext)
+    val calendarGateway: CalendarGateway =
+        calendarGatewayOverride ?: AndroidCalendarGateway(appContext, calendarPermissions)
     val chatEvents: ChatEvents = ChatEvents()
     val presence: AppPresence = AppPresence()
     val notifier: ScheduleNotifier = ScheduleNotifier(appContext, presence)
@@ -130,6 +138,8 @@ class AppContainer(
             approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },
             onApprovalCreated = { approval -> approvalManager.onApprovalCreated(approval) },
             memoryStore = memoryStore,
+            calendarGateway = calendarGateway,
+            scheduleToolFactory = { foregroundScheduleTools() },
         )
     }
 
@@ -180,6 +190,7 @@ class AppContainer(
             clock = clock,
             defaultZone = { zone },
             onScheduleCreated = onScheduleCreated,
+            chatStore = chatStore,
         ),
         ScheduleListTool(scheduleStore),
         ScheduleUpdateTool(
@@ -207,6 +218,9 @@ class AppContainer(
             },
         ),
     )
+
+    fun foregroundCalendarTools(): List<Tool> =
+        calendarTools(calendarGateway, clock, zone)
 
     fun createChatModel(apiKey: String, sessionId: String): ChatModel =
         modelFactory?.invoke(apiKey, sessionId) ?: GoApiClient(GO_API_ENDPOINT, apiKey, sessionId)
@@ -249,7 +263,7 @@ class AppContainer(
                         VisitTool(fetch),
                         FindOnPageTool(),
                         InteractTool(engine),
-                    ) + foregroundScheduleTools()
+                    ) + foregroundScheduleTools() + foregroundCalendarTools()
                 },
                 approvalStore = approvalStore,
                 approvalTtlMillis = { AppPrefs.approvalTtlMillis(prefs) },

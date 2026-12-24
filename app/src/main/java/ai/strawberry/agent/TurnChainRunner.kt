@@ -47,6 +47,16 @@ data class TurnChainResult(
     val approvalId: Long? = null,
 )
 
+/** Runtime configuration for a scheduled background turn chain. */
+data class BackgroundRunInfo(
+    val scheduleId: Long,
+    val scheduleRunId: Long,
+    val revision: Int,
+    val mode: String,
+    val threadId: Long,
+    val ownerAgentId: Long?,
+)
+
 /**
  * Executes one user message through one or more agent runs, including group routing and
  * delegation frames. Each agent gets its own prompt, model, tools and transcript view.
@@ -71,6 +81,7 @@ class TurnChainRunner(
     private val spawnStarter: (suspend (Agent, AgentThread, String) -> Unit)? = null,
     private val memoryStore: MemoryStore = MemoryStore(store),
     private val learningExtractor: LearningNoteExtractor? = null,
+    private val background: BackgroundRunInfo? = null,
 ) {
 
     private val contextAssembler = ContextAssembler()
@@ -189,6 +200,102 @@ class TurnChainRunner(
     }
 
     /**
+     * Runs one scheduled occurrence through the same turn-chain runtime as a chat run:
+     * owning agent identity, memory, tools, delegation, approvals and limits all apply.
+     * The synthetic scheduled prompt is never stored as a user message; only delegated
+     * messages are persisted here. The final root answer is returned to the caller for
+     * scheduled delivery.
+     */
+    suspend fun runBackground(
+        prompt: String,
+        emit: (LoopEvent) -> Unit = {},
+    ): TurnChainResult {
+        val info = background ?: error("background run configuration is missing")
+        val threadId = info.threadId
+        return lockFor(threadId).withLock {
+            val initialThread = store.thread(threadId)
+                ?: return@withLock TurnChainResult(threadId, emptyList())
+            compactLazily(threadId)
+            val thread = store.thread(threadId) ?: initialThread
+            val ownerId = info.ownerAgentId ?: thread.ownerAgentId
+            val target = ownerId?.let { agents.get(it) }
+                ?: return@withLock TurnChainResult(threadId, emptyList())
+            val history = store.messageRows(threadId)
+            val turnCounter = intArrayOf(0)
+            val answers = mutableListOf<TurnAnswer>()
+            val chain = ChainState()
+            var stoppedAtLimit = false
+            try {
+                val answer = runFrame(
+                    thread = thread,
+                    agent = target,
+                    depth = 0,
+                    historyMessages = history,
+                    turnText = prompt,
+                    images = emptyList(),
+                    chain = chain,
+                    turnCounter = turnCounter,
+                    emit = emit,
+                )
+                answers += TurnAnswer(target.id, target.name, answer)
+            } catch (e: LoopParkSignal) {
+                val approval = park(
+                    thread = thread,
+                    signal = e,
+                    targets = listOf(target),
+                    targetIndex = 0,
+                    answers = answers.toList(),
+                    prompt = prompt,
+                    promptMessageId = null,
+                    attachmentPath = null,
+                    attachmentMime = null,
+                    rootImages = emptyList(),
+                    turnCounter = turnCounter[0],
+                    chain = chain,
+                )
+                return@withLock TurnChainResult(
+                    threadId = threadId,
+                    answers = answers.toList(),
+                    parked = true,
+                    approvalId = approval.id,
+                )
+            } catch (e: TurnChainStopException) {
+                stoppedAtLimit = true
+                if (store.threadExists(threadId)) {
+                    store.saveMessage(threadId, "system", NOTICE_TURN_LIMIT)
+                }
+            }
+            maybeCompactAsync(threadId)
+            TurnChainResult(threadId, answers, stoppedAtLimit)
+        }
+    }
+
+    /** Resumes a parked background chain checkpoint; the caller already claimed it for resume. */
+    suspend fun resumeBackground(
+        approval: Approval,
+        checkpoint: ChainCheckpoint,
+        initialAction: LoopResume,
+        emit: (LoopEvent) -> Unit = {},
+    ): TurnChainResult {
+        val info = background
+            ?: error("background run configuration is missing")
+        if (checkpoint.background == null || info.scheduleId != checkpoint.background.scheduleId ||
+            info.scheduleRunId != checkpoint.background.scheduleRunId
+        ) {
+            error("background checkpoint does not match the runner configuration")
+        }
+        return lockFor(checkpoint.threadId).withLock {
+            val thread = store.thread(checkpoint.threadId)
+                ?: return@withLock TurnChainResult(checkpoint.threadId, emptyList())
+            if (!checkpoint.canResume(store, agents, approval)) {
+                return@withLock TurnChainResult(checkpoint.threadId, emptyList())
+            }
+            approvalStore?.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
+            resumeCheckpoint(thread, checkpoint, initialAction, emit)
+        }
+    }
+
+    /**
      * Resumes a parked foreground chain after its approval was answered. Caller must have
      * already transitioned the approval out of pending; any new approval parks a new checkpoint.
      */
@@ -281,7 +388,10 @@ class TurnChainRunner(
             try {
                 val answer = loop.resume(snap.model, snap, action, emit, newMessages)
                 if (store.threadExists(thread.id)) {
-                    store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+                    val isBackgroundRoot = background != null && snap.depth == 0
+                    if (!isBackgroundRoot) {
+                        store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+                    }
                     recordLearning(agent, thread.id, snap.turn.content, answer)
                 }
                 frames.removeAt(frames.lastIndex)
@@ -432,7 +542,7 @@ class TurnChainRunner(
     ): RunInfo = RunInfo(
         chatId = thread.id,
         modelId = agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel(),
-        scheduleRun = null,
+        scheduleRun = background?.let { ScheduleRunContext(it.scheduleId, it.scheduleRunId) },
         clock = clock,
         agentId = agent.id,
         threadId = thread.id,
@@ -514,7 +624,10 @@ class TurnChainRunner(
         )
         val answer = loop.run(model, assembled.turn, assembled.history, emit)
         if (store.threadExists(thread.id)) {
-            store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+            val isBackgroundRoot = background != null && depth == 0
+            if (!isBackgroundRoot) {
+                store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
+            }
             recordLearning(agent, thread.id, turnText, answer)
         }
         return answer
@@ -581,6 +694,14 @@ class TurnChainRunner(
             attachmentMime = attachmentMime,
             rootImages = rootImages,
             frames = signal.frames,
+            background = background?.let {
+                BackgroundCheckpoint(
+                    scheduleId = it.scheduleId,
+                    scheduleRunId = it.scheduleRunId,
+                    revision = it.revision,
+                    mode = it.mode,
+                )
+            },
         )
         val approval = approvalStore.createPending(
             threadId = thread.id,

@@ -13,6 +13,7 @@ import ai.strawberry.schedule.ScheduleMode
 import ai.strawberry.schedule.ScheduleRules
 import ai.strawberry.schedule.ScheduleScheduler
 import ai.strawberry.schedule.ScheduleStore
+import ai.strawberry.store.ChatStore
 import java.time.Clock
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
@@ -26,6 +27,7 @@ class ScheduleCreateTool(
     private val clock: Clock = Clock.systemDefaultZone(),
     private val defaultZone: () -> ZoneId = { ZoneId.systemDefault() },
     private val onScheduleCreated: () -> Unit = {},
+    private val chatStore: ChatStore? = null,
 ) : Tool {
 
     override val name = "schedule_create"
@@ -60,8 +62,16 @@ class ScheduleCreateTool(
                 return ToolResult.error("Schedules must be created from a direct chat with one owning agent.")
             }
             val now = clock.millis()
-            val chatId = ctx.info.chatId
+            val chatId = ctx.info.threadId ?: ctx.info.chatId
                 ?: return ToolResult.error("schedule tools require an active chat")
+            val agentId = ctx.info.agentId
+            val targetThreadId = if (agentId != null) {
+                chatStore?.mainThread(agentId)?.id
+                    ?: store.mainThreadId(agentId)
+                    ?: chatId
+            } else {
+                chatId
+            }
             val modelId = ctx.info.modelId?.takeIf { it.isNotBlank() }
                 ?: return ToolResult.error("schedule tools require an active model")
             val title = requiredText(args, "title")
@@ -92,7 +102,7 @@ class ScheduleCreateTool(
                 ?: return ToolResult.error("schedule has no upcoming run")
 
             val created = store.create(
-                chatId = chatId,
+                chatId = targetThreadId,
                 title = title,
                 prompt = prompt,
                 kind = kind,
@@ -104,6 +114,8 @@ class ScheduleCreateTool(
                 nextRunAt = next,
                 baseline = baseline,
                 now = now,
+                agentId = agentId,
+                threadId = targetThreadId,
             )
             try {
                 scheduler.replace(created)
@@ -136,10 +148,20 @@ class ScheduleListTool(private val store: ScheduleStore) : Tool {
     )
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
-        val chatId = ctx.info.chatId
-            ?: return ToolResult.error("schedule tools require an active chat")
+        val agentId = ctx.info.agentId
+        val threadId = ctx.info.threadId ?: ctx.info.chatId
+        if (agentId == null && threadId == null) {
+            return ToolResult.error("schedule tools require an active chat")
+        }
         val schedules = JSONArray()
-        for (schedule in store.list().filter { it.chatId == chatId }) {
+        val visible = store.list().filter { schedule ->
+            if (agentId != null) {
+                schedule.agentId == agentId
+            } else {
+                schedule.threadId == threadId || schedule.chatId == threadId
+            }
+        }
+        for (schedule in visible) {
             val lastStatus = store.latestRun(schedule.id)?.status?.name ?: JSONObject.NULL
             schedules.put(existingScheduleJson(schedule).put("lastRunStatus", lastStatus))
         }
@@ -180,10 +202,12 @@ class ScheduleUpdateTool(
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
             val now = clock.millis()
-            val chatId = ctx.info.chatId
-                ?: return ToolResult.error("schedule tools require an active chat")
+            val scopeId = ctx.info.threadId ?: ctx.info.chatId
+            if (ctx.info.agentId == null && scopeId == null) {
+                return ToolResult.error("schedule tools require an active chat")
+            }
             val id = parseId(args)
-            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+            val existing = store.get(id)?.takeIf { it.accessibleTo(ctx.info) }
                 ?: return ToolResult.error("schedule not found: $id")
 
             val title = if (args.has("title")) requiredText(args, "title") else existing.title
@@ -304,10 +328,12 @@ class SchedulePauseTool(
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
             val now = clock.millis()
-            val chatId = ctx.info.chatId
-                ?: return ToolResult.error("schedule tools require an active chat")
+            val scopeId = ctx.info.threadId ?: ctx.info.chatId
+            if (ctx.info.agentId == null && scopeId == null) {
+                return ToolResult.error("schedule tools require an active chat")
+            }
             val id = parseId(args)
-            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+            val existing = store.get(id)?.takeIf { it.accessibleTo(ctx.info) }
                 ?: return ToolResult.error("schedule not found: $id")
             val updated = existing.copy(
                 enabled = false,
@@ -358,10 +384,12 @@ class ScheduleCancelTool(
 
     override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult {
         return try {
-            val chatId = ctx.info.chatId
-                ?: return ToolResult.error("schedule tools require an active chat")
+            val scopeId = ctx.info.threadId ?: ctx.info.chatId
+            if (ctx.info.agentId == null && scopeId == null) {
+                return ToolResult.error("schedule tools require an active chat")
+            }
             val id = parseId(args)
-            val existing = store.get(id)?.takeIf { it.chatId == chatId }
+            val existing = store.get(id)?.takeIf { it.accessibleTo(ctx.info) }
                 ?: return ToolResult.error("schedule not found: $id")
             try {
                 scheduler.cancel(id)
@@ -461,4 +489,11 @@ class ScheduleRecordObservationTool(
             ToolResult.error(e.message ?: "invalid arguments")
         }
     }
+}
+
+private fun ai.strawberry.schedule.Schedule.accessibleTo(info: ai.strawberry.agent.RunInfo): Boolean {
+    val agentId = info.agentId
+    if (agentId != null) return this.agentId == agentId
+    val threadId = info.threadId ?: info.chatId ?: return false
+    return this.threadId == threadId || this.chatId == threadId
 }

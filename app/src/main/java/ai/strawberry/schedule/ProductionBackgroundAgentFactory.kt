@@ -1,24 +1,12 @@
 package ai.strawberry.schedule
 
 import ai.strawberry.AppPrefs
-import ai.strawberry.agent.AgentLoop
-import ai.strawberry.agent.AskUserTool
-import ai.strawberry.agent.ContextBudget
-import ai.strawberry.agent.BackgroundCheckpoint
-import ai.strawberry.agent.ChainCheckpoint
-import ai.strawberry.agent.ChainCheckpointCodec
+import ai.strawberry.agent.BackgroundRunInfo
 import ai.strawberry.agent.LoopEvent
-import ai.strawberry.agent.LoopParkSignal
 import ai.strawberry.agent.LoopResume
 import ai.strawberry.agent.PageCache
-import ai.strawberry.agent.PolicyGate
-import ai.strawberry.agent.RememberTool
-import ai.strawberry.agent.RunInfo
-import ai.strawberry.agent.ScheduleRunContext
-import ai.strawberry.agent.SystemPrompt
 import ai.strawberry.agent.Tool
-import ai.strawberry.agent.ToolRegistry
-import ai.strawberry.agent.TranscriptRenderer
+import ai.strawberry.agent.TurnChainRunner
 import ai.strawberry.approval.BackgroundResumeResult
 import ai.strawberry.browse.AndroidWebViewEngine
 import ai.strawberry.browse.AssistGateway
@@ -26,12 +14,11 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
+import ai.strawberry.calendar.AndroidCalendarGateway
+import ai.strawberry.calendar.CalendarGateway
 import ai.strawberry.memory.LearningNoteExtractor
-import ai.strawberry.memory.MemoryPrompt
-import ai.strawberry.net.ChatMessage
 import ai.strawberry.net.ChatModel
 import ai.strawberry.net.GoApiClient
-import ai.strawberry.net.ModelCatalog
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
@@ -44,20 +31,25 @@ import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleRecordObservationTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
+import ai.strawberry.tools.calendarTools
 import android.content.Context
 import android.content.SharedPreferences
 import java.time.Clock
 import java.time.ZoneId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import org.json.JSONArray
 
 internal const val GO_API_ENDPOINT = "https://opencode.ai/zen/go/v1/chat/completions"
 
-/** Builds a fresh hidden browser + agent loop for each scheduled background run. */
+/**
+ * Builds fresh background agent instances that execute through the same [TurnChainRunner]
+ * runtime as foreground chats: owning agent prompt, memory, model, tools, delegation,
+ * approvals, checkpoints and limits all apply.
+ */
 class ProductionBackgroundAgentFactory(
     context: Context,
     private val prefs: SharedPreferences,
@@ -71,78 +63,63 @@ class ProductionBackgroundAgentFactory(
     private val webEngineFactory: () -> AndroidWebViewEngine = {
         AndroidWebViewEngine(context.applicationContext)
     },
-    private val agentStore: AgentStore? = null,
-    private val chatStore: ChatStore? = null,
-    private val approvalStore: ApprovalStore? = null,
+    agentStore: AgentStore? = null,
+    chatStore: ChatStore? = null,
+    approvalStore: ApprovalStore? = null,
     private val approvalTtlMillis: () -> Long = {
-        ai.strawberry.agent.TurnChainRunner.DEFAULT_APPROVAL_TTL_MS
+        TurnChainRunner.DEFAULT_APPROVAL_TTL_MS
     },
     private val onApprovalCreated: ((Approval) -> Unit)? = null,
-    private val memoryStore: MemoryStore? = null,
+    memoryStore: MemoryStore? = null,
+    calendarGateway: CalendarGateway? = null,
+    private val scheduleToolFactory: (() -> List<Tool>)? = null,
 ) : BackgroundAgentFactory {
 
     private val appContext = context.applicationContext
-    private val resolvedMemoryStore: MemoryStore? =
-        memoryStore ?: chatStore?.let { MemoryStore(it) }
+    private val resolvedAgentStore: AgentStore = agentStore ?: AgentStore(appContext)
+    private val resolvedChatStore: ChatStore = chatStore ?: ChatStore(appContext)
+    private val resolvedApprovalStore: ApprovalStore = approvalStore ?: ApprovalStore(appContext)
+    private val resolvedMemoryStore: MemoryStore = memoryStore ?: MemoryStore(resolvedChatStore)
+    private val resolvedCalendarGateway: CalendarGateway =
+        calendarGateway ?: AndroidCalendarGateway(appContext)
 
     override fun create(schedule: Schedule, run: ScheduleRun, baseline: Observation?): BackgroundAgent {
         val apiKey = secure.apiKey().orEmpty()
         if (apiKey.isBlank()) throw IllegalStateException("No API key is saved.")
 
         val engine = webEngineFactory()
-        val cache = PageCache()
-        val registry = buildRegistry(schedule, cache, engine, resolvedMemoryStore)
         val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
-        val owner = chatStore?.threadOwnerAgentId(schedule.chatId)
-            ?: runCatching { agentStore?.strawberry()?.id }.getOrNull()
-            ?: runCatching { chatStore?.strawberryAgentId() }.getOrNull()
-        val agent = owner?.let { agentStore?.get(it) }
-        val modelId = agent?.modelId?.takeIf { it.isNotBlank() }
-            ?: schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
-        val team = agent?.let { current -> agentStore?.directory(current.id) }.orEmpty()
-        val now = clock.instant().atZone(zone)
-        // Scheduled background runs still use the legacy single-prompt loop, so delegation and
-        // spawning stay disabled in the prompt. Scheduled-agent spawning is deferred to Phase 6's
-        // background runtime rework (docs/superpowers/plans/2026-12-23-strawberry-multi-agent-phase-6-schedules-and-calendar.md),
-        // which moves background runs onto the turn-chain runtime.
-        val basePrompt = if (agent != null) {
-            SystemPrompt.forAgent(agent, team, now, delegationAvailable = false)
-        } else {
-            SystemPrompt.text(now)
-        }
-        val prompt = withMemory(basePrompt, agent, resolvedMemoryStore, modelId)
-        val loop = AgentLoop(
+        val ownerId = resolvedOwnerId(schedule)
+        val fallbackModel = schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
+        val background = BackgroundRunInfo(
+            scheduleId = schedule.id,
+            scheduleRunId = run.id,
+            revision = schedule.revision,
+            mode = schedule.mode.name.lowercase(),
+            threadId = schedule.threadId,
+            ownerAgentId = ownerId,
+        )
+        val runner = buildRunner(
             client = client,
-            registry = registry,
-            cache = cache,
-            systemPrompt = prompt,
-            runInfo = {
-                runInfo(
-                    schedule = schedule,
-                    scheduleRunId = run.id,
-                    agentId = agent?.id ?: owner,
-                    agentName = agent?.name.orEmpty(),
-                    modelId = modelId,
-                )
-            },
+            engine = engine,
+            background = background,
+            fallbackModel = fallbackModel,
         )
 
         return object : BackgroundAgent {
             private var closed = false
 
-            override suspend fun run(prompt: String): String = try {
-                val answer = loop.run(modelId, ChatMessage("user", prompt), emptyList()) { }
-                recordLearning(agent, schedule.chatId, prompt, answer, client, modelId)
-                answer
-            } catch (signal: LoopParkSignal) {
-                val approval = parkSignal(
-                    schedule = schedule,
-                    scheduleRunId = run.id,
-                    signal = signal,
-                    prompt = prompt,
-                    fallbackAgentId = owner,
-                )
-                throw BackgroundRunParkedException(approval.id)
+            override suspend fun run(prompt: String): String {
+                val result = runner.runBackground(prompt) { }
+                if (result.parked) {
+                    val approvalId = result.approvalId
+                        ?: error("parked background run has no approval")
+                    throw BackgroundRunParkedException(approvalId)
+                }
+                if (result.stoppedAtLimit) {
+                    throw IllegalStateException("the agent turn limit was reached")
+                }
+                return result.answers.lastOrNull()?.content.orEmpty()
             }
 
             override fun close() {
@@ -154,12 +131,12 @@ class ProductionBackgroundAgentFactory(
     }
 
     /**
-     * Resumes a scheduled run's parked agent loop with the user's decision, parking again if
+     * Resumes a scheduled run's parked turn chain with the user's decision, parking again if
      * another approval is required before the final answer.
      */
     suspend fun resumeParked(
         approval: Approval,
-        checkpoint: ChainCheckpoint,
+        checkpoint: ai.strawberry.agent.ChainCheckpoint,
         resume: LoopResume,
         emit: (LoopEvent) -> Unit,
     ): BackgroundResumeResult {
@@ -167,75 +144,107 @@ class ProductionBackgroundAgentFactory(
             ?: return BackgroundResumeResult.Failed("the scheduled checkpoint was incomplete")
         val schedule = scheduleStore.get(background.scheduleId)
             ?: return BackgroundResumeResult.Failed("the schedule no longer exists")
-        val snapshot = checkpoint.frames.lastOrNull()
-            ?: return BackgroundResumeResult.Failed("the parked run was incomplete")
         val apiKey = secure.apiKey().orEmpty()
         if (apiKey.isBlank()) {
             return BackgroundResumeResult.Failed("no API key is saved", "No API key is saved.")
         }
         val engine = webEngineFactory()
         try {
-            val cache = PageCache().also { it.restore(snapshot.cachePages) }
-            val registry = buildRegistry(schedule, cache, engine, resolvedMemoryStore)
             val client = modelFactory(apiKey, AppPrefs.sessionId(prefs))
-            val agentId = snapshot.agentId ?: checkpoint.targetIds.firstOrNull() ?: approval.requestingAgentId
-            val agent = agentStore?.get(agentId)
-            val modelId = snapshot.model.ifBlank {
-                agent?.modelId?.takeIf { it.isNotBlank() } ?: schedule.modelId
-            }
-            val loop = AgentLoop(
+            val fallbackModel = schedule.modelId.ifBlank { AppPrefs.defaultModel(prefs) }
+            val runner = buildRunner(
                 client = client,
-                registry = registry,
-                cache = cache,
-                systemPrompt = snapshot.system.content,
-                runInfo = {
-                    runInfo(
-                        schedule = schedule,
-                        scheduleRunId = background.scheduleRunId,
-                        agentId = agentId,
-                        agentName = agent?.name.orEmpty(),
-                        modelId = modelId,
-                    )
-                },
-                providedToolSchemas = JSONArray(snapshot.baseToolsJson),
-            )
-            val newMessages = newMessages(
-                threadId = schedule.chatId,
-                agentId = agentId,
-                watermark = checkpoint.watermarkMessageId,
-            )
-            return try {
-                val answer = loop.resume(modelId, snapshot, resume, emit, newMessages)
-                recordLearning(
-                    agent = agent,
-                    threadId = schedule.chatId,
-                    userText = checkpoint.prompt.ifBlank { snapshot.turn.content },
-                    answer = answer,
-                    client = client,
-                    modelId = modelId,
-                )
-                BackgroundResumeResult.Answer(answer)
-            } catch (signal: LoopParkSignal) {
-                val next = parkSignal(
-                    schedule = schedule,
+                engine = engine,
+                background = BackgroundRunInfo(
+                    scheduleId = schedule.id,
                     scheduleRunId = background.scheduleRunId,
-                    signal = signal,
-                    prompt = checkpoint.prompt,
-                    fallbackAgentId = agentId,
-                )
-                BackgroundResumeResult.Parked(next.id)
+                    revision = background.revision,
+                    mode = background.mode,
+                    threadId = schedule.threadId,
+                    ownerAgentId = resolvedOwnerId(schedule),
+                ),
+                fallbackModel = fallbackModel,
+            )
+            val result = runner.resumeBackground(approval, checkpoint, resume, emit)
+            if (result.parked) {
+                val approvalId = result.approvalId
+                    ?: return BackgroundResumeResult.Failed("the parked run has no approval")
+                return BackgroundResumeResult.Parked(approvalId)
             }
+            if (result.stoppedAtLimit) {
+                return BackgroundResumeResult.Failed("the agent turn limit was reached", null)
+            }
+            return BackgroundResumeResult.Answer(result.answers.lastOrNull()?.content.orEmpty())
+        } catch (e: CancellationException) {
+            throw e
         } finally {
             closeEngine(engine)
         }
     }
 
-    private fun buildRegistry(
-        schedule: Schedule,
-        cache: PageCache,
+    private fun resolvedOwnerId(schedule: Schedule): Long {
+        if (schedule.agentId > 0L) return schedule.agentId
+        return resolvedChatStore.threadOwnerAgentId(schedule.threadId)
+            ?: resolvedAgentStore.strawberry().id
+    }
+
+    private fun buildRunner(
+        client: ChatModel,
         engine: AndroidWebViewEngine,
-        memoryStore: MemoryStore?,
-    ): ToolRegistry {
+        background: BackgroundRunInfo?,
+        fallbackModel: String,
+    ): TurnChainRunner {
+        val modelDefault: () -> String = {
+            fallbackModel.ifBlank { AppPrefs.defaultModel(prefs) }
+        }
+        return TurnChainRunner(
+            store = resolvedChatStore,
+            agents = resolvedAgentStore,
+            client = client,
+            defaultModel = modelDefault,
+            toolFactory = { _, _, cache -> buildTools(engine, cache) },
+            clock = clock,
+            zone = zone,
+            approvalStore = resolvedApprovalStore,
+            approvalTtlMillis = approvalTtlMillis,
+            onApprovalCreated = onApprovalCreated,
+            memoryStore = resolvedMemoryStore,
+            learningExtractor = LearningNoteExtractor(
+                client = client,
+                modelId = modelDefault,
+                memoryStore = resolvedMemoryStore,
+                clock = { clock.millis() },
+            ),
+            background = background,
+            spawnStarter = { agent, thread, task ->
+                val childModel = agent.modelId?.takeIf { it.isNotBlank() }
+                    ?: modelDefault()
+                val childRunner = TurnChainRunner(
+                    store = resolvedChatStore,
+                    agents = resolvedAgentStore,
+                    client = client,
+                    defaultModel = { childModel },
+                    toolFactory = { _, _, cache -> buildTools(engine, cache) },
+                    clock = clock,
+                    zone = zone,
+                    approvalStore = resolvedApprovalStore,
+                    approvalTtlMillis = approvalTtlMillis,
+                    onApprovalCreated = onApprovalCreated,
+                    memoryStore = resolvedMemoryStore,
+                    learningExtractor = LearningNoteExtractor(
+                        client = client,
+                        modelId = { childModel },
+                        memoryStore = resolvedMemoryStore,
+                        clock = { clock.millis() },
+                    ),
+                )
+                childRunner.run(thread.id, task, saveUserMessage = false)
+                Unit
+            },
+        )
+    }
+
+    private fun buildTools(engine: AndroidWebViewEngine, cache: PageCache): List<Tool> {
         val pageHttp = OkHttpClient().newBuilder().cookieJar(WebViewCookieJar()).build()
         val fast = FastFetcher(pageHttp)
         val searcher = DdgSearcher(OkHttpClient())
@@ -248,151 +257,14 @@ class ProductionBackgroundAgentFactory(
                 override suspend fun request(url: String): Boolean = false
             },
         )
-        // SpawnAgentTool is intentionally omitted alongside the disabled delegation prompt until
-        // Phase 6 moves scheduled runs onto the turn-chain runtime and their helper starts can be
-        // tracked like foreground spawns.
-        val tools: List<Tool> = buildList {
+        return buildList {
             add(WebSearchTool(searcher))
             add(VisitTool(fetch))
             add(FindOnPageTool())
             add(InteractTool(engine))
             add(ScheduleRecordObservationTool(scheduleStore, clock))
-            add(AskUserTool())
-            if (memoryStore != null) add(RememberTool(memoryStore, clock))
-        }
-        return ToolRegistry(PolicyGate.wrap(tools))
-    }
-
-    private fun runInfo(
-        schedule: Schedule,
-        scheduleRunId: Long,
-        agentId: Long?,
-        agentName: String,
-        modelId: String,
-    ): RunInfo = RunInfo(
-        chatId = schedule.chatId,
-        modelId = modelId,
-        scheduleRun = ScheduleRunContext(schedule.id, scheduleRunId),
-        clock = clock,
-        agentId = agentId,
-        threadId = schedule.chatId,
-        agentName = agentName,
-        hasGrant = { capability ->
-            agentId != null && agentStore?.hasGrant(agentId, capability.key) == true
-        },
-    )
-
-    private fun newMessages(
-        threadId: Long,
-        agentId: Long,
-        watermark: Long?,
-    ): List<ChatMessage> {
-        if (watermark == null || chatStore == null) return emptyList()
-        val names = agentStore?.list()?.associate { it.id to it.name }.orEmpty()
-        return chatStore.messageRows(threadId)
-            .filter { it.id > watermark }
-            .mapNotNull { row -> TranscriptRenderer.toChatMessage(agentId, names, row.message) }
-    }
-
-    private fun parkSignal(
-        schedule: Schedule,
-        scheduleRunId: Long,
-        signal: LoopParkSignal,
-        prompt: String,
-        fallbackAgentId: Long?,
-    ): Approval {
-        val store = approvalStore
-            ?: error("ApprovalStore is required to park a background approval")
-        val deepest = signal.frames.lastOrNull()
-            ?: error("parked background chain has no frames")
-        val requestingAgentId = deepest.agentId ?: fallbackAgentId
-            ?: error("parked background frame has no agent")
-        val pendingCall = deepest.pendingCalls.firstOrNull()
-        val request = signal.request
-        val now = clock.millis()
-        val checkpoint = ChainCheckpoint(
-            threadId = schedule.chatId,
-            targetIds = listOf(requestingAgentId),
-            targetIndex = 0,
-            answers = emptyList(),
-            turnCounter = 1,
-            visitedSignatures = emptySet(),
-            prompt = prompt,
-            promptMessageId = null,
-            attachmentPath = null,
-            attachmentMime = null,
-            rootImages = emptyList(),
-            frames = signal.frames,
-            background = BackgroundCheckpoint(
-                scheduleId = schedule.id,
-                scheduleRunId = scheduleRunId,
-                revision = schedule.revision,
-                mode = schedule.mode.name.lowercase(),
-            ),
-        )
-        val approval = store.createPending(
-            threadId = schedule.chatId,
-            requestingAgentId = requestingAgentId,
-            kind = request.kind,
-            capability = request.capability?.key,
-            toolName = pendingCall?.name,
-            toolCallId = pendingCall?.id,
-            question = request.question,
-            options = request.options,
-            expiresAt = now + approvalTtlMillis().coerceAtLeast(0L),
-            now = now,
-            payload = request.payload,
-            checkpointPayload = { messageId ->
-                ChainCheckpointCodec.encode(checkpoint.copy(watermarkMessageId = messageId))
-            },
-        )
-        onApprovalCreated?.invoke(approval)
-        return approval
-    }
-
-    private fun withMemory(
-        basePrompt: String,
-        agent: ai.strawberry.store.Agent?,
-        memoryStore: MemoryStore?,
-        modelId: String,
-    ): String {
-        if (memoryStore == null) return basePrompt
-        val ownMemory = agent?.let { current ->
-            memoryStore.agentEntries(current.id).map { it.text }
-        }.orEmpty()
-        val memory = MemoryPrompt.format(
-            shared = memoryStore.sharedEntries().map { it.text },
-            own = ownMemory,
-            maxTokens = ContextBudget.memoryTokenLimit(
-                ContextBudget.usableWindow(ModelCatalog.contextWindow(modelId)),
-            ),
-        )
-        return if (memory.isBlank()) basePrompt else "${basePrompt.trimEnd()}\n\n$memory"
-    }
-
-    private suspend fun recordLearning(
-        agent: ai.strawberry.store.Agent?,
-        threadId: Long,
-        userText: String,
-        answer: String,
-        client: ChatModel,
-        modelId: String,
-    ) {
-        val store = agent ?: return
-        val memories = resolvedMemoryStore ?: return
-        val extractor = LearningNoteExtractor(
-            client = client,
-            modelId = { modelId },
-            memoryStore = memories,
-            clock = { clock.millis() },
-        )
-        val transcript = "User: ${userText.trim()}\n${store.name}: ${answer.trim()}"
-        try {
-            extractor.extractAndStore(store, threadId, transcript)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Learning extraction is best-effort and never fails a scheduled run.
+            addAll(calendarTools(resolvedCalendarGateway, clock, zone))
+            scheduleToolFactory?.invoke()?.let { addAll(it) }
         }
     }
 

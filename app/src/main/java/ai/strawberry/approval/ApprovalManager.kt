@@ -385,6 +385,7 @@ class ApprovalManager(
         val schedules = scheduleStore ?: return false
         val schedule = schedules.get(background.scheduleId) ?: return false
         if (schedule.revision != background.revision) return false
+        if (schedule.threadId != checkpoint.threadId) return false
         val run = schedules.getRun(background.scheduleRunId) ?: return false
         return run.status == RunStatus.PARKED
     }
@@ -524,7 +525,7 @@ class ApprovalManager(
             }
         }
         val schedule = background?.let { scheduleStore?.get(it.scheduleId) }
-        if (background == null || schedule == null || !chatStore.threadExists(schedule.chatId)) {
+        if (background == null || schedule == null || !chatStore.threadExists(schedule.threadId)) {
             approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
             if (background != null) {
                 scheduleStore?.finishParkedRun(
@@ -564,9 +565,11 @@ class ApprovalManager(
                 technical = "empty answer",
             )
         }
-        val sender = chatStore.threadOwnerAgentId(schedule.chatId) ?: approval.requestingAgentId
+        val sender = schedule.agentId.takeIf { it > 0L }
+            ?: chatStore.threadOwnerAgentId(schedule.threadId)
+            ?: approval.requestingAgentId
         val messageId = runCatching {
-            chatStore.saveAgentMessage(schedule.chatId, sender, "assistant", answer)
+            chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", answer)
         }.getOrNull()
         if (messageId == null) {
             scheduleStore?.finishParkedRun(
@@ -585,8 +588,8 @@ class ApprovalManager(
             now = now,
         )
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
-        runCatching { chatEvents.notifyChanged(schedule.chatId) }
-        runCatching { notifier.notify(schedule.chatId, schedule.title, answer, messageId.toInt()) }
+        runCatching { chatEvents.notifyChanged(schedule.threadId) }
+        runCatching { notifier.notify(schedule.threadId, schedule.title, answer, messageId.toInt()) }
         return ApprovalResult.Completed(approval, answer)
     }
 
@@ -606,7 +609,7 @@ class ApprovalManager(
             }
         }
         val schedule = background?.let { scheduleStore?.get(it.scheduleId) }
-        if (background == null || schedule == null || !chatStore.threadExists(schedule.chatId)) {
+        if (background == null || schedule == null || !chatStore.threadExists(schedule.threadId)) {
             approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
             if (background != null) {
                 scheduleStore?.finishParkedRun(
@@ -630,9 +633,11 @@ class ApprovalManager(
             return ApprovalResult.Dropped(approval, "schedule changed")
         }
         val message = "I couldn't run \"${schedule.title}\" because ${reason.trimEnd('.')}."
-        val sender = chatStore.threadOwnerAgentId(schedule.chatId) ?: approval.requestingAgentId
+        val sender = schedule.agentId.takeIf { it > 0L }
+            ?: chatStore.threadOwnerAgentId(schedule.threadId)
+            ?: approval.requestingAgentId
         val messageId = runCatching {
-            chatStore.saveAgentMessage(schedule.chatId, sender, "assistant", message)
+            chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", message)
         }.getOrNull()
         scheduleStore?.finishParkedRun(
             runId = background.scheduleRunId,
@@ -643,8 +648,8 @@ class ApprovalManager(
         )
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
         if (messageId != null) {
-            runCatching { chatEvents.notifyChanged(schedule.chatId) }
-            runCatching { notifier.notify(schedule.chatId, schedule.title, message, messageId.toInt()) }
+            runCatching { chatEvents.notifyChanged(schedule.threadId) }
+            runCatching { notifier.notify(schedule.threadId, schedule.title, message, messageId.toInt()) }
         }
         return ApprovalResult.Failed(approval, message)
     }

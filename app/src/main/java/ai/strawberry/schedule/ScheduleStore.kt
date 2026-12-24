@@ -1,5 +1,7 @@
 package ai.strawberry.schedule
 
+import ai.strawberry.store.AgentStore
+import ai.strawberry.store.ChatStore
 import android.content.ContentValues
 import android.content.Context
 import java.util.Collections
@@ -9,8 +11,17 @@ class ScheduleStore(context: Context) {
 
     /** Run ids owned by this process/store instance; older RUNNING rows are interrupted leftovers. */
     private val liveRunIds: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
-    private val database = ScheduleDatabase(context)
+    private val appContext = context.applicationContext
+    private val database = ScheduleDatabase(appContext)
     private val runStore = ScheduleRunStore(database, liveRunIds)
+    private val chats by lazy { ChatStore(appContext) }
+    private val agents by lazy { AgentStore(appContext) }
+
+    init {
+        if (database.hasLegacyOwnershipRows()) {
+            database.backfillOwnership(agents.strawberry().id)
+        }
+    }
 
     fun create(
         chatId: Long,
@@ -25,9 +36,17 @@ class ScheduleStore(context: Context) {
         nextRunAt: Long?,
         baseline: Observation?,
         now: Long,
+        agentId: Long? = null,
+        threadId: Long? = null,
     ): Schedule {
+        val resolvedThreadId = threadId ?: chatId
+        val resolvedAgentId = agentId?.takeIf { it > 0L }
+            ?: chats.threadOwnerAgentId(resolvedThreadId)
+            ?: agents.strawberry().id
         val values = ContentValues().apply {
-            put("chat_id", chatId)
+            put("chat_id", resolvedThreadId)
+            put("agent_id", resolvedAgentId)
+            put("thread_id", resolvedThreadId)
             put("title", title)
             put("prompt", prompt)
             put("kind", kind.db())
@@ -49,6 +68,10 @@ class ScheduleStore(context: Context) {
     }
 
     fun get(id: Long): Schedule? = database.getSchedule(id)
+
+    /** Main direct thread for an agent; used to default agent-created schedules to its home. */
+    fun mainThreadId(agentId: Long): Long? =
+        if (agentId <= 0L) null else runCatching { chats.mainThread(agentId).id }.getOrNull()
 
     fun list(): List<Schedule> = database.listSchedules()
 

@@ -345,11 +345,13 @@ class ScheduledRunMonitorTest {
         assertTrue(system.contains("You are Calendar"))
         assertTrue(system.contains("Track events and report changes."))
         assertTrue(system.contains("Strawberry"))
-        assertFalse(system.contains("delegate tool"))
-        assertFalse(system.contains("spawn_agent"))
+        assertTrue(system.contains("delegate tool"))
+        assertTrue(system.contains("spawn_agent"))
         val names = toolNames(0, model)
-        assertFalse(names.contains("delegate"))
-        assertFalse(names.contains("spawn_agent"))
+        assertTrue(names.contains("delegate"))
+        assertTrue(names.contains("spawn_agent"))
+        assertTrue(names.contains("calendar_list"))
+        assertTrue(names.contains("calendar_events"))
         val messages = chatStore.messages(thread.id)
         assertEquals(1, messages.size)
         assertEquals("Owner update.", messages[0].content)
@@ -444,7 +446,7 @@ class ScheduledRunMonitorTest {
 
         runBlocking { executor.execute(ScheduleWorkerInput(schedule.id, schedule.revision, due)) }
 
-        val system = model.requests.single().messages.first().content
+        val system = model.requests.first().messages.first().content
         assertTrue(system.contains(MemoryPrompt.SHARED_TITLE))
         assertTrue(system.contains("Favorite color is red."))
         assertFalse(system.contains(MemoryPrompt.OWN_TITLE))

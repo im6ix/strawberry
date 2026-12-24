@@ -15,6 +15,7 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
 import ai.strawberry.browse.WebViewCookieJar
+import ai.strawberry.calendar.CalendarPermissionRequester
 import ai.strawberry.net.GoApiClient
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.notify.ScheduleNotifier
@@ -58,8 +59,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
 /** Top-level destinations; plain state navigation, no navigation library. */
@@ -92,6 +98,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* Chat saving works even when notifications are denied. */ }
 
+    private var calendarPermissionContinuation: CancellableContinuation<Map<String, Boolean>>? = null
+    private val calendarPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val continuation = calendarPermissionContinuation
+        calendarPermissionContinuation = null
+        if (continuation != null && continuation.isActive) continuation.resume(result)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -100,6 +115,29 @@ class MainActivity : ComponentActivity() {
         )
 
         container = (applicationContext as StrawberryApp).container
+        container.calendarPermissions.requester = object : CalendarPermissionRequester {
+            override suspend fun request(permissions: List<String>): Boolean =
+                withContext(Dispatchers.Main.immediate) {
+                    val result = suspendCancellableCoroutine<Map<String, Boolean>> { cont ->
+                        calendarPermissionContinuation?.takeIf { it.isActive }?.resume(emptyMap())
+                        calendarPermissionContinuation = cont
+                        cont.invokeOnCancellation {
+                            if (calendarPermissionContinuation === cont) {
+                                calendarPermissionContinuation = null
+                            }
+                        }
+                        try {
+                            calendarPermission.launch(permissions.toTypedArray())
+                        } catch (_: Exception) {
+                            if (calendarPermissionContinuation === cont) {
+                                calendarPermissionContinuation = null
+                            }
+                            if (cont.isActive) cont.resume(emptyMap())
+                        }
+                    }
+                    permissions.all { result[it] == true }
+                }
+        }
         val prefs = container.prefs
         val secure = container.secure
         val store = container.chatStore
@@ -130,7 +168,7 @@ class MainActivity : ComponentActivity() {
                         InteractTool(engine),
                     ) + container.foregroundScheduleTools(
                         onScheduleCreated = { requestNotificationPermissionIfNeeded() },
-                    )
+                    ) + container.foregroundCalendarTools()
                 },
                 router = GroupRouter(client, defaultModel),
                 clock = container.clock,
@@ -160,7 +198,7 @@ class MainActivity : ComponentActivity() {
                     listOf(WebSearchTool(searcher), VisitTool(fetch), FindOnPageTool(), InteractTool(engine)) +
                         container.foregroundScheduleTools(
                             onScheduleCreated = { requestNotificationPermissionIfNeeded() },
-                        ),
+                        ) + container.foregroundCalendarTools(),
                 )
                 val client = GoApiClient(GO_API_ENDPOINT, secure.apiKey().orEmpty(), AppPrefs.sessionId(prefs))
                 val loop = AgentLoop(

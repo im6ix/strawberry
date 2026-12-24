@@ -14,6 +14,8 @@ import org.json.JSONObject
 fun existingScheduleJson(schedule: Schedule): JSONObject = JSONObject()
     .put("id", schedule.id)
     .put("chatId", schedule.chatId)
+    .put("agentId", schedule.agentId)
+    .put("threadId", schedule.threadId)
     .put("title", schedule.title)
     .put("prompt", schedule.prompt)
     .put("kind", schedule.kind.name.lowercase())
