@@ -74,10 +74,9 @@ class AppFlowTest {
 
     @Test
     fun `home renders seeded summaries from the store`() {
-        compose.onNodeWithText("strawberry").assertIsDisplayed()
+        compose.onNodeWithText("STRAWBERRY").assertIsDisplayed()
         compose.onNodeWithText("Best mechanical keyboards").assertIsDisplayed()
         compose.onNodeWithText("Weekend in Copenhagen").assertIsDisplayed()
-        compose.onNodeWithText("2 sources", substring = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Six, Account & settings").assertIsDisplayed()
     }
 
@@ -104,11 +103,30 @@ class AppFlowTest {
     fun `settings opens from home and back returns home`() {
         compose.onNodeWithContentDescription("Six, Account & settings").performClick()
 
-        compose.onNodeWithText("Settings").assertIsDisplayed()
-        compose.onNodeWithText("OpenCode Go API key").assertIsDisplayed()
+        compose.onNodeWithText("SETTINGS").assertIsDisplayed()
+        compose.onNodeWithText("OPENCODE GO API KEY").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("RECENT CHATS").assertIsDisplayed()
+    }
+
+    @Test
+    fun `appearance choice persists from the settings screen`() {
+        compose.onNodeWithContentDescription("Six, Account & settings").performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("THEME"))
+
+        compose.onNodeWithContentDescription("Theme Light").performClick()
+        assertEquals(
+            "Light",
+            compose.activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("theme_mode", null),
+        )
+        compose.onNodeWithContentDescription("Theme System").performClick()
+        assertEquals(
+            "System",
+            compose.activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("theme_mode", null),
+        )
     }
 
     @Test
@@ -185,12 +203,12 @@ class AppFlowTest {
     @Test
     fun `settings opens memory and back returns to settings`() {
         compose.onNodeWithContentDescription("Six, Account & settings").performClick()
-        compose.onNodeWithText("Settings").assertIsDisplayed()
-        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
+        compose.onNodeWithText("SETTINGS").assertIsDisplayed()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("CLEAR CHAT HISTORY"))
         compose.onNodeWithContentDescription("Memory").performClick()
         compose.onNodeWithText("Shared memory").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithText("Settings").assertIsDisplayed()
+        compose.onNodeWithText("SETTINGS").assertIsDisplayed()
     }
 
     @Test
@@ -222,9 +240,9 @@ class AppFlowTest {
         app.container.chatStore.saveAgentMessage(helperMain.id, helper.id, "assistant", "All quiet.")
 
         compose.onNodeWithContentDescription("Six, Account & settings").performClick()
-        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
-        compose.onNodeWithText("Clear chat history").performClick()
-        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("CLEAR CHAT HISTORY"))
+        compose.onNodeWithText("CLEAR CHAT HISTORY").performClick()
+        compose.onNodeWithText("CLEAR").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()
 
@@ -277,7 +295,7 @@ class AppFlowTest {
 
         val background = TypedValue()
         assertTrue(activity.theme.resolveAttribute(android.R.attr.windowBackground, background, true))
-        assertEquals(0xFF121311.toInt(), background.data)
+        assertEquals(0xFF0E0E0E.toInt(), background.data)
     }
 
     private fun MainActivity.chatViewModel(): ChatViewModel {

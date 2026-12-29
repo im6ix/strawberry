@@ -1,6 +1,7 @@
 package ai.strawberry
 
 import ai.strawberry.net.ModelCatalog
+import ai.strawberry.ui.theme.ThemeMode
 import android.content.SharedPreferences
 import java.util.UUID
 
@@ -12,6 +13,7 @@ object AppPrefs {
     const val OPENCODE_SESSION = "opencode_session"
     const val NOTIFICATION_ASKED = "notification_asked"
     const val APPROVAL_TTL_HOURS = "approval_ttl_hours"
+    const val THEME_MODE = "theme_mode"
     const val DEFAULT_APPROVAL_TTL_HOURS = 24L
 
     fun displayName(prefs: SharedPreferences): String =
@@ -51,6 +53,15 @@ object AppPrefs {
     fun setApprovalTtlHours(prefs: SharedPreferences, hours: Long) {
         val clean = hours.takeIf { it > 0L } ?: DEFAULT_APPROVAL_TTL_HOURS
         prefs.edit().putLong(APPROVAL_TTL_HOURS, clean).apply()
+    }
+
+    fun themeMode(prefs: SharedPreferences): ThemeMode {
+        val stored = prefs.getString(THEME_MODE, null) ?: return ThemeMode.Dark
+        return ThemeMode.entries.firstOrNull { it.name.equals(stored, ignoreCase = true) } ?: ThemeMode.Dark
+    }
+
+    fun setThemeMode(prefs: SharedPreferences, mode: ThemeMode) {
+        prefs.edit().putString(THEME_MODE, mode.name).apply()
     }
 
     /** Stable per-install session id; the zen gateway routes by it and 400s without it. */

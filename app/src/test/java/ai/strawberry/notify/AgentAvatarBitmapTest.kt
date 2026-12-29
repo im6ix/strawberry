@@ -37,11 +37,11 @@ class AgentAvatarBitmapTest {
         assertEquals(64, bitmap.width)
         assertEquals(64, bitmap.height)
         assertEquals(0, Color.alpha(bitmap.getPixel(0, 0)))
-        assertEquals(Color.parseColor("#D95D6E"), bitmap.getPixel(12, 32))
+        assertEquals(Color.parseColor("#6E6E6E"), bitmap.getPixel(12, 32))
         val glyphPixels = (16 until 48).sumOf { x ->
             (8 until 56).count { y ->
                 val pixel = bitmap.getPixel(x, y)
-                Color.alpha(pixel) > 0 && pixel != Color.parseColor("#D95D6E")
+                Color.alpha(pixel) > 0 && pixel != Color.parseColor("#6E6E6E")
             }
         }
         assertTrue(glyphPixels > 0)

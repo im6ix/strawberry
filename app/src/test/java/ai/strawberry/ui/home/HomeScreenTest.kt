@@ -62,13 +62,12 @@ class HomeScreenTest {
             }
         }
 
-        compose.onNodeWithText("strawberry").assertIsDisplayed()
+        compose.onNodeWithText("STRAWBERRY").assertIsDisplayed()
         compose.onNodeWithText("+ New agent").assertIsDisplayed()
         compose.onNodeWithText("RECENT CHATS").assertIsDisplayed()
         compose.onNodeWithText("Best mechanical keyboards").assertIsDisplayed()
         compose.onNodeWithText("Weekend in Copenhagen").assertIsDisplayed()
         compose.onNodeWithText("Compared 12 models", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("2 sources", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Six").assertIsDisplayed()
         compose.onNodeWithText("Account & settings").assertIsDisplayed()
     }

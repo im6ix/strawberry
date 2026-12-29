@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,7 +107,7 @@ internal fun AssistantMessageRow(
                 modifier = Modifier
                     .widthIn(max = 340.dp)
                     .testTag("assistant-message"),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
             ) {
                 MarkdownText(
@@ -168,7 +167,7 @@ internal fun ApprovalCard(
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .testTag("approval-card"),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 if (highlighted && approval.status == ApprovalStatus.PENDING) 2.dp else 1.dp,
@@ -264,7 +263,7 @@ internal fun ApprovalCard(
 @Composable
 private fun StatusBadge(label: String, color: androidx.compose.ui.graphics.Color, pending: Boolean) {
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(10.dp),
         color = color.copy(alpha = if (pending) 0.16f else 0.12f),
         border = BorderStroke(1.dp, color.copy(alpha = if (pending) 0.55f else 0.3f)),
     ) {
@@ -419,7 +418,7 @@ internal fun TypingIndicator() {
 
     Surface(
         modifier = Modifier.testTag("typing-indicator"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
     ) {
         Canvas(
@@ -468,13 +467,14 @@ internal fun UserMessageRow(
                     .semantics { contentDescription = "Message actions" },
                 contentAlignment = Alignment.Center,
             ) {
+                val actionShape = RoundedCornerShape(9.dp)
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(CircleShape)
+                        .clip(actionShape)
                         .then(
                             if (actionsFocused) {
-                                Modifier.border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                Modifier.border(1.dp, MaterialTheme.colorScheme.primary, actionShape)
                             } else {
                                 Modifier
                             },
@@ -543,8 +543,8 @@ internal fun UserMessageRow(
             modifier = Modifier
                 .widthIn(max = 300.dp)
                 .combinedClickable(onClick = {}, onLongClick = { menu = true }),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column(
                 Modifier

@@ -191,17 +191,18 @@ private fun ActionButton(label: String, onClick: () -> Unit, primary: Boolean) {
     var focused by remember { mutableStateOf(false) }
     val shape = if (primary) RoundedCornerShape(16.dp) else RoundedCornerShape(12.dp)
     val height = if (primary) 52.dp else 44.dp
+    val accent = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
             .clip(shape)
-            .then(if (primary) Modifier.background(MaterialTheme.colorScheme.primary) else Modifier)
+            .then(if (primary) Modifier.background(accent) else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .then(
                 when {
                     !focused -> Modifier
-                    primary -> Modifier.border(2.dp, MaterialTheme.colorScheme.onPrimary, shape)
+                    primary -> Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
                     else -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary, shape)
                 },
             )
@@ -212,7 +213,7 @@ private fun ActionButton(label: String, onClick: () -> Unit, primary: Boolean) {
         Text(
             text = label,
             style = if (primary) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
-            color = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+            color = if (primary) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.primary,
         )
     }
 }

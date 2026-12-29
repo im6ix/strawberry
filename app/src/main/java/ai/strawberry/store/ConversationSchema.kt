@@ -21,7 +21,7 @@ internal object ConversationSchema {
             "work to the right teammate when someone else is better suited, and propose a new " +
             "specialist agent when the user needs ongoing work no existing teammate covers."
     const val STRAWBERRY_EMOJI = "🍓"
-    const val STRAWBERRY_COLOR = "#D95D6E"
+    const val STRAWBERRY_COLOR = "#5B5B5B"
 
     fun open(context: Context): SQLiteOpenHelper = Helper(context.applicationContext)
 

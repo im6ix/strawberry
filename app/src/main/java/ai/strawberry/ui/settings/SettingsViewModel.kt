@@ -5,6 +5,7 @@ import ai.strawberry.net.ModelCatalog
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.common.ImageStore
+import ai.strawberry.ui.theme.ThemeMode
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,9 @@ class SettingsViewModel(
     private val _approvalTtlHours = MutableStateFlow(AppPrefs.approvalTtlHours(prefs))
     val approvalTtlHours: StateFlow<Long> = _approvalTtlHours.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(AppPrefs.themeMode(prefs))
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
     init {
         scope.launch { refresh() }
         scope.launch {
@@ -59,6 +63,7 @@ class SettingsViewModel(
         _displayName.value = AppPrefs.displayName(prefs)
         _chatCount.value = store.summaries().size
         _approvalTtlHours.value = AppPrefs.approvalTtlHours(prefs)
+        _themeMode.value = AppPrefs.themeMode(prefs)
     }
 
     fun saveApiKey(k: String) {
@@ -83,6 +88,11 @@ class SettingsViewModel(
     fun setApprovalTtlHours(hours: Long) {
         AppPrefs.setApprovalTtlHours(prefs, hours)
         _approvalTtlHours.value = AppPrefs.approvalTtlHours(prefs)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        AppPrefs.setThemeMode(prefs, mode)
+        _themeMode.value = mode
     }
 
     fun clearHistory() {
