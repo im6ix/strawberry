@@ -11,12 +11,16 @@ working piece first, verify it, then fix and add what is missing.
    the next question. Never batch questions.
 2. Use the answers to narrow the design. Do not write code until the decisions
    are settled.
-3. When the design is settled, implement the smallest piece yourself, then
-   explain what changed and why. Do not dump a whole feature at once.
-4. In this project the agent writes the code. After each small piece, explain
-   each changed block clearly, including what it does and any library call or
-   syntax that is new or non-obvious. Keep the progress list in this file
-   updated as pieces are completed.
+3. When the design is settled, show **one small code block per message** with
+   its explanation. Wait for the owner to say go ahead before editing any file.
+   Do not show two blocks in one message and do not dump a whole feature.
+4. After the owner approves a block, apply it, verify when useful, and update
+   the progress list in this file. Then show the next single block. In this
+   project the agent writes the code, but the owner approves each new behavior
+   block before it lands. Explain the block clearly, including what it does and
+   any library call or syntax that is new or non-obvious. Mechanical wiring
+   updates that just pass a new argument or update call sites do not need a
+   separate approval; apply them directly and mention them briefly.
 5. Prefer the smallest working design. Question unnecessary complexity.
 6. Tests come after the behavior is visible unless the owner asks for test-first.
 7. The owner may have files open in Neovim. If the agent changes a file on disk,
@@ -32,7 +36,7 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **531 tests passing**
+  `app/src/test/java/ai/strawberry`. Current baseline: **535 tests passing**
   (verified 2026-12-29).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
@@ -98,7 +102,7 @@ Progress (update this list as each small piece lands and is verified):
 
 - [x] Design spec written and committed
 - [x] Reminder thread targeting fix and test
-- [ ] Heads-up notification channels fix and test
+- [x] Heads-up notification channels fix and test (including agent name and avatar)
 - [ ] System prompt em dash removal and test
 - [ ] Encrypted vault store and tests
 - [ ] Vault Settings screen
@@ -111,6 +115,8 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Full verification pass
 
 ## Done log
+
+- 2026-12-29: Heads-up notifications done. Scheduled and approval channels moved to versioned high-importance ids (`scheduled_updates_v2`, `approvals_v2`) with legacy channel cleanup and high priority for pre-Oreo. Notifications now resolve the sender agent via required `AgentStore`, show agent name and avatar on scheduled reminders, keep action titles on approvals, and render avatar bitmaps (photo center-crop or emoji/initial on color) with pixel tests. Full suite: 535 tests passing.
 
 - 2026-12-29: Reminder thread targeting fixed. `ScheduleCreateTool` now uses
   `ctx.info.threadId ?: ctx.info.chatId` instead of redirecting agent-owned

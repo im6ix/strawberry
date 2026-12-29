@@ -46,7 +46,7 @@ class AppContainerTest {
     fun `clearSchedules clears store and cancels all scheduler work`() {
         val app = RuntimeEnvironment.getApplication()
         org.robolectric.Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        container.notifier.notify(1L, "Uni", "Update", 11)
+        container.notifier.notify(1L, null, "Uni", "Update", 11)
         assertEquals(
             1,
             org.robolectric.Shadows.shadowOf(app.getSystemService(android.app.NotificationManager::class.java))

@@ -101,7 +101,7 @@ class ApprovalUiTest {
             agents = agents,
             chatStore = store,
             scheduleStore = null,
-            notifier = ScheduleNotifier(app, AppPresence()),
+            notifier = ScheduleNotifier(app, AppPresence(), agents),
             presence = AppPresence(),
             chatEvents = ChatEvents(),
             scheduler = FakeScheduler(),

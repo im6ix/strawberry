@@ -1,6 +1,7 @@
 package ai.strawberry.notify
 
 import ai.strawberry.MainActivity
+import ai.strawberry.store.AgentStore
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -16,12 +17,13 @@ import java.util.Collections
 open class ScheduleNotifier(
     private val context: Context,
     private val presence: AppPresence,
+    private val agents: AgentStore,
 ) {
 
     private val postedIds: MutableSet<Int> = Collections.synchronizedSet(mutableSetOf())
     private val postedApprovalIds: MutableMap<Long, Int> = Collections.synchronizedMap(mutableMapOf())
 
-    open fun notify(chatId: Long, title: String, body: String, id: Int) {
+    open fun notify(chatId: Long, agentId: Long?, title: String, body: String, id: Int) {
         if (!presence.shouldNotify(chatId)) return
         if (Build.VERSION.SDK_INT >= 33) {
             val granted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -29,15 +31,9 @@ open class ScheduleNotifier(
             if (!granted) return
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Scheduled updates",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            )
-            manager.createNotificationChannel(channel)
-        }
+        ensureHeadsUpChannel(manager, CHANNEL_ID, "Scheduled updates", LEGACY_CHANNEL_ID)
 
+        val agent = agentId?.let { agents.get(it) }
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_CHAT_ID, chatId)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -54,15 +50,17 @@ open class ScheduleNotifier(
         } else {
             Notification.Builder(context)
         }
-        val notification = builder
+        val content = builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setContentTitle(agent?.name ?: title)
+            .setSubText(if (agent != null) title else null)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(pending)
             .setAutoCancel(true)
-            .build()
-        manager.notify(id, notification)
+        if (agent != null) content.setLargeIcon(agentAvatarBitmap(agent))
+        manager.notify(id, content.build())
         postedIds += id
     }
 
@@ -73,6 +71,7 @@ open class ScheduleNotifier(
         approvalId: Long,
         title: String,
         body: String,
+        agentId: Long?,
     ) {
         if (!presence.shouldNotify(threadId)) return
         if (Build.VERSION.SDK_INT >= 33) {
@@ -81,14 +80,8 @@ open class ScheduleNotifier(
             if (!granted) return
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                APPROVAL_CHANNEL_ID,
-                "Approvals",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            )
-            manager.createNotificationChannel(channel)
-        }
+        ensureHeadsUpChannel(manager, APPROVAL_CHANNEL_ID, "Approvals", LEGACY_APPROVAL_CHANNEL_ID)
+        val agent = agentId?.let { agents.get(it) }
         val notificationId = APPROVAL_NOTIFICATION_BASE + (approvalId % 100_000_000L).toInt()
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_CHAT_ID, threadId)
@@ -107,15 +100,16 @@ open class ScheduleNotifier(
         } else {
             Notification.Builder(context)
         }
-        val notification = builder
+        val content = builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setPriority(Notification.PRIORITY_HIGH)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(pending)
             .setAutoCancel(true)
-            .build()
-        manager.notify(notificationId, notification)
+        if (agent != null) content.setLargeIcon(agentAvatarBitmap(agent))
+        manager.notify(notificationId, content.build())
         postedApprovalIds[approvalId] = notificationId
         postedIds += notificationId
     }
@@ -138,11 +132,25 @@ open class ScheduleNotifier(
         ids.forEach { manager.cancel(it) }
     }
 
+    private fun ensureHeadsUpChannel(
+        manager: NotificationManager,
+        id: String,
+        name: String,
+        legacyId: String,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH)
+        manager.createNotificationChannel(channel)
+        manager.deleteNotificationChannel(legacyId)
+    }
+
     companion object {
         const val EXTRA_CHAT_ID = "ai.strawberry.CHAT_ID"
         const val EXTRA_APPROVAL_ID = "ai.strawberry.APPROVAL_ID"
-        const val CHANNEL_ID = "scheduled_updates"
-        const val APPROVAL_CHANNEL_ID = "approvals"
+        const val CHANNEL_ID = "scheduled_updates_v2"
+        const val APPROVAL_CHANNEL_ID = "approvals_v2"
+        private const val LEGACY_CHANNEL_ID = "scheduled_updates"
+        private const val LEGACY_APPROVAL_CHANNEL_ID = "approvals"
         private const val APPROVAL_NOTIFICATION_BASE = 0x40000000
     }
 }

@@ -111,10 +111,10 @@ class ScheduledRunExecutor(
         error: String?,
         text: String,
     ) {
+        val sender = schedule.agentId.takeIf { it > 0L }
+            ?: chatStore.threadOwnerAgentId(schedule.threadId)
+            ?: runCatching { chatStore.strawberryAgentId() }.getOrNull()
         val messageId = runCatching {
-            val sender = schedule.agentId.takeIf { it > 0L }
-                ?: chatStore.threadOwnerAgentId(schedule.threadId)
-                ?: runCatching { chatStore.strawberryAgentId() }.getOrNull()
             chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", text)
         }.getOrNull()
         val finalStatus = if (messageId == null) RunStatus.FAILED else status
@@ -141,7 +141,7 @@ class ScheduledRunExecutor(
         }
         if (messageId != null) {
             runCatching { chatEvents.notifyChanged(schedule.threadId) }
-            runCatching { notifier.notify(schedule.threadId, schedule.title, text, messageId.toInt()) }
+            runCatching { notifier.notify(schedule.threadId, sender, schedule.title, text, messageId.toInt()) }
         }
         enqueueNextSafely(completion)
     }

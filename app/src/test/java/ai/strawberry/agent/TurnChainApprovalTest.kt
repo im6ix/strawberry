@@ -295,7 +295,7 @@ class TurnChainApprovalTest {
             agents = agents,
             chatStore = store,
             scheduleStore = null,
-            notifier = ScheduleNotifier(RuntimeEnvironment.getApplication(), AppPresence()),
+            notifier = ScheduleNotifier(RuntimeEnvironment.getApplication(), AppPresence(), agents),
             presence = AppPresence().apply { setForeground(true) },
             chatEvents = ChatEvents(),
             scheduler = FakeApprovalScheduler(),

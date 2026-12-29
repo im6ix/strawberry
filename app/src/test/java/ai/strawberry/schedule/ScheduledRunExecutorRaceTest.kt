@@ -1,6 +1,7 @@
 package ai.strawberry.schedule
 
 import ai.strawberry.notify.ScheduleNotifier
+import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
 import android.Manifest
 import android.app.Notification
@@ -197,8 +198,8 @@ class ScheduledRunExecutorRaceTest : ScheduledRunExecutorTestBase() {
     fun `notification failure after delivery keeps success and schedules next`() {
         val schedule = makeSchedule()
         val agent = RecordingAgent { "Delivered despite notify failure." }
-        val failingNotifier = object : ScheduleNotifier(app, presence) {
-            override fun notify(chatId: Long, title: String, body: String, id: Int) {
+        val failingNotifier = object : ScheduleNotifier(app, presence, AgentStore(app)) {
+            override fun notify(chatId: Long, agentId: Long?, title: String, body: String, id: Int) {
                 throw IllegalStateException("notify failed")
             }
         }
@@ -237,8 +238,8 @@ class ScheduledRunExecutorRaceTest : ScheduledRunExecutorTestBase() {
     fun `failure path still attempts next scheduling when notify and enqueue fail`() {
         val schedule = makeSchedule()
         val agent = RecordingAgent { throw IOException("offline") }
-        val failingNotifier = object : ScheduleNotifier(app, presence) {
-            override fun notify(chatId: Long, title: String, body: String, id: Int) {
+        val failingNotifier = object : ScheduleNotifier(app, presence, AgentStore(app)) {
+            override fun notify(chatId: Long, agentId: Long?, title: String, body: String, id: Int) {
                 throw IllegalStateException("notify failed")
             }
         }

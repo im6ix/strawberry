@@ -90,7 +90,7 @@ class AppContainer(
         calendarGatewayOverride ?: AndroidCalendarGateway(appContext, calendarPermissions)
     val chatEvents: ChatEvents = ChatEvents()
     val presence: AppPresence = AppPresence()
-    val notifier: ScheduleNotifier = ScheduleNotifier(appContext, presence)
+    val notifier: ScheduleNotifier = ScheduleNotifier(appContext, presence, agentStore)
     val clock: Clock = clock
     val zone: ZoneId = zone
 

@@ -86,7 +86,7 @@ fun setUp() {
     chatStore = ChatStore(app)
     scheduler = FakeScheduleScheduler()
     presence = AppPresence()
-    notifier = ScheduleNotifier(app, presence)
+    notifier = ScheduleNotifier(app, presence, AgentStore(app))
     events = ChatEvents()
     manager = app.getSystemService(NotificationManager::class.java)
     manager.cancelAll()

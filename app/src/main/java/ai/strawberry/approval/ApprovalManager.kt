@@ -96,6 +96,7 @@ class ApprovalManager(
             approvalId = approval.id,
             title = title,
             body = body,
+            agentId = approval.requestingAgentId,
         )
         chatEvents.notifyChanged(approval.threadId)
     }
@@ -622,7 +623,7 @@ class ApprovalManager(
         )
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
         runCatching { chatEvents.notifyChanged(schedule.threadId) }
-        runCatching { notifier.notify(schedule.threadId, schedule.title, answer, messageId.toInt()) }
+        runCatching { notifier.notify(schedule.threadId, sender, schedule.title, answer, messageId.toInt()) }
         return ApprovalResult.Completed(approval, answer)
     }
 
@@ -682,7 +683,7 @@ class ApprovalManager(
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
         if (messageId != null) {
             runCatching { chatEvents.notifyChanged(schedule.threadId) }
-            runCatching { notifier.notify(schedule.threadId, schedule.title, message, messageId.toInt()) }
+            runCatching { notifier.notify(schedule.threadId, sender, schedule.title, message, messageId.toInt()) }
         }
         return ApprovalResult.Failed(approval, message)
     }
