@@ -3,95 +3,102 @@
 **A phone-only Android AI agent that searches, browses, remembers, and gets things done on-device.**
 
 Strawberry is a native Android app built with Kotlin and Jetpack Compose. Give it a goal and it
-searches the web, reads real pages in an on-device browser, remembers what matters, and answers with
-sources. Create specialist agents, put them in group chats, or let them work in the background on a
-schedule. No server, VPS, or external search API is required.
-
-## Design previews
+searches the web, opens real pages in an on-device browser, remembers what matters, and answers with
+sources. Create specialist agents, put them in group chats, or let them keep working in the
+background on a schedule — with no server, VPS, or external search API.
 
 <table>
   <tr>
-    <td align="center"><img src="chat-preview-refined.png" width="250" alt="Chat screen design preview"><br><sub>Chat with live activity</sub></td>
-    <td align="center"><img src="assist-preview.png" width="250" alt="Human verification design preview"><br><sub>Human assist for CAPTCHAs</sub></td>
-    <td align="center"><img src="settings-menu-preview.png" width="250" alt="Settings and message actions design preview"><br><sub>Settings and message actions</sub></td>
+    <td align="center"><img src="docs/screenshots/home.png" width="250" alt="Strawberry home screen"><br><sub>Home</sub></td>
+    <td align="center"><img src="docs/screenshots/chat.png" width="250" alt="Strawberry chat with sourced answer"><br><sub>Chat with sources</sub></td>
+    <td align="center"><img src="docs/screenshots/group-chat.png" width="250" alt="Strawberry group chat with multiple agents"><br><sub>Group chat</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/memory.png" width="250" alt="Strawberry memory screen"><br><sub>Shared and private memory</sub></td>
+    <td align="center"><img src="docs/screenshots/settings.png" width="250" alt="Strawberry settings screen"><br><sub>Local-first settings</sub></td>
+    <td></td>
   </tr>
 </table>
 
+<sub>Real app screens with sample conversations.</sub>
+
 ## Features
 
-- **On-device web browsing** — Keyless DuckDuckGo search, a fast HTTP + Jsoup fetch tier, and a
-  shared Chromium WebView fallback for JavaScript-heavy or protected pages.
-- **Human assist** — When a site throws up a CAPTCHA or bot check, the run pauses and opens the
-  real page so you can complete the check. Strawberry resumes automatically afterward.
-- **Multiple agents and group chats** — A built-in supervisor, Strawberry, plus specialist agents
-  you can create by describing their job. Agents can be mentioned, delegated to, and grouped.
-- **Memory and recall** — Shared and per-agent memory, passive learning notes, thread summaries,
-  and deterministic history search tools.
-- **Background schedules** — Agents can create recurring cron or one-time schedules through chat.
-  Scheduled runs use WorkManager and can report every run or stay quiet until a monitored page
-  actually changes.
-- **Calendar tools** — Read and write Android calendar events with permission gating.
-- **Approvals** — Sensitive actions and agent questions pause the run and resume it once you
-  answer.
-- **Private by design** — Chat history, memories, and schedules stay in app-private storage. The
-  OpenCode Go API key is encrypted with AES-GCM through Android Keystore. Cloud backup and device
-  transfer are disabled; there is no telemetry.
-- **Berry & Cream UI** — A fixed dark Material 3 theme with OpenMono typography, streaming
-  answers, image attachments, Markdown rendering, and a visible browser for taking over.
+### On-device web browsing
 
-## Requirements
+Strawberry searches and reads the web on the phone itself. It starts with a fast HTTP fetch and
+extracts clean, readable page text with links and citations. When a page needs JavaScript, fails
+the fast path, or returns a bot challenge, it falls back to a shared Chromium WebView with cookies
+preserved for the run.
 
-- Android 7.0+ (API 24), built against Android SDK 36
-- JDK 17
-- An [OpenCode Go](https://opencode.ai) API key
+You can watch the agent work or take over in the in-app browser. It can search with DuckDuckGo
+without an API key, open pages, find text on a page, and scroll or click through the current
+browser page. Every answer can cite the pages it read.
 
-## Build and run
+### Human assist when a site blocks the agent
 
-```bash
-# Build the debug APK
-./gradlew assembleDebug
-```
+CAPTCHAs, Cloudflare checks, and other verification walls never leave a run stuck. The agent
+pauses, shows a **Help needed** screen with the real site in the in-app browser, and waits while
+you complete the check. Once the page loads cleanly, the run resumes automatically. You can also
+continue manually or cancel the run.
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Install it on a device or run it
-from Android Studio.
+### A team of agents, not just one chatbot
 
-On first launch, open **Settings → Agent** and paste your OpenCode Go API key, then choose a model.
-The key is stored encrypted on the device.
+Strawberry is the built-in supervisor and default assistant. Describe a new specialist in plain
+language and Strawberry derives its name, avatar, description, private instructions, and its own
+thread. Agents have persistent identities and can be edited later.
 
-## Tests
+In a group chat, agents are selected explicitly with `@name` or chosen automatically by a lightweight
+router. Agents can delegate tasks to each other in the same thread, with loop detection and depth
+limits. The turn chain shows who spoke, keeps everyone's context coherent, and pauses as one unit
+when an approval is needed.
 
-```bash
-./gradlew testDebugUnitTest --console=plain
-```
+### Memory that compounds
 
-The unit suite uses JUnit 4, Robolectric, Compose UI testing, MockWebServer, and Rhino. Tests are
-fully offline — they never hit the real network or a live model.
+Agents share a common memory of preferences and facts about you, and each agent has its own
+private job knowledge. They can save memories explicitly, learn from conversations passively, and
+Strawberry periodically consolidates notes into durable memory.
 
-## Tech stack
+Older thread history is compacted into rolling summaries while the raw transcript stays stored
+locally. Deterministic recall tools let agents search their own past threads, list related
+conversations, and open the right one when you refer back to something from another chat.
 
-- **Language and UI:** Kotlin, Jetpack Compose, Material 3
-- **Networking and parsing:** OkHttp, Jsoup, Android WebView
-- **Storage:** Android SQLite, SharedPreferences, Android Keystore (AES-GCM)
-- **Background work:** WorkManager
-- **Testing:** JUnit 4, Robolectric, Compose UI test, MockWebServer, Rhino
+### Background work on your phone
 
-## Project layout
+Agents can create their own schedules through chat as they work. Schedules can be one-time or cron
+recurring, with timezone and DST handling, and are executed in the background through WorkManager.
 
-```text
-app/src/main/java/ai/strawberry/
-  agent/      Agent loop, turn chains, prompts, context assembly, tools, policy gates
-  approval/   Paused approval requests, checkpoints, resume workers
-  assist/     Human-assist coordinator for challenged browser pages
-  browse/     Fast fetcher, shared WebView engine, extraction, challenge detection
-  calendar/   Android CalendarContract gateway
-  memory/     Memory sweeper and passive learning notes
-  net/        OpenCode Go streaming client and model catalog
-  schedule/   Cron scheduling, background runs, reports, monitors
-  settings/   Encrypted prefs and Keystore key provider
-  store/      Chat, agent, approval, and memory stores
-  tools/      Web search, visit, find, interact, schedule, and calendar tools
-  ui/         Compose screens, theme, Markdown, and view models
-```
+Each schedule has a mode:
+
+- **Report** — deliver a result every run, such as a digest or reminder.
+- **Monitor** — keep a verified baseline observation, stay quiet when nothing meaningful changed,
+  and message you only for a real change.
+
+Results are written back into the chat that created the schedule. Important updates also raise an
+Android notification that opens that conversation directly. Calendar tools let agents read and
+write Android calendar events with permission gating.
+
+### Approvals and guardrails
+
+Sensitive actions and agent questions become first-class approval cards instead of silent tool
+calls. A run parks at a checkpoint with its full state, survives app restarts and background work,
+and resumes exactly where it paused once you answer. Policy gates and per-agent grants control
+which capabilities each agent can use without a prompt every time.
+
+### Private by design
+
+Chat history, memories, agents, and schedules live in app-private storage on the device. The
+OpenCode Go API key is encrypted with AES-GCM through Android Keystore, and secrets never appear in
+plaintext in the UI. Cloud backup and device transfer are disabled. There is no telemetry or
+account server — the only traffic leaving the phone is the model request and the pages you ask
+Strawberry to read.
+
+### Built for the phone
+
+Strawberry uses a fixed dark **Berry & Cream** Material 3 theme with OpenMono typography. Answers
+stream as full-width Markdown documents with source links, tool activity appears in a compact live
+feed, and images can be attached to prompts when the chosen model supports vision. Long-press a
+sent message to edit, copy, share, or delete it.
 
 ## Documentation
 
