@@ -24,9 +24,6 @@ working piece first, verify it, then fix and add what is missing.
    briefly without asking.
 5. Prefer the smallest working design. Question unnecessary complexity.
 6. Tests come after the behavior is visible unless the owner asks for test-first.
-7. The owner may have files open in Neovim. If the agent changes a file on disk,
-   tell the owner to `:e!` before editing; otherwise saving the stale buffer
-   overwrites the change.
 
 ## Project snapshot
 
@@ -37,7 +34,7 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **535 tests passing**
+  `app/src/test/java/ai/strawberry`. Current baseline: **536 tests passing**
   (verified 2026-12-29).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
@@ -86,8 +83,9 @@ Key facts:
   the owning agent's main thread. `ScheduleNotifier` requires `AgentStore`, uses
   high-importance `scheduled_updates_v2` and `approvals_v2` channels, and shows
   agent names and avatars in notifications.
-- `SystemPrompt.kt` still contains em dashes in teammate formatting and
-  guidance text; removing them is the next small slice.
+- `SystemPrompt.kt` now uses a distilled blunt lowercase texting voice with
+  no markdown or em dashes. Runtime delivery of multiple short assistant
+  messages is still a separate feature to add.
 - Secret storage pattern to follow: `SecurePrefs` encrypts with AES/GCM using
   `KeyProvider` (`KeystoreKeyProvider` in production, `FakeKeyProvider` in
   tests). The vault must use its own dedicated key alias.
@@ -105,7 +103,8 @@ Progress (update this list as each small piece lands and is verified):
 - [x] Design spec written and committed
 - [x] Reminder thread targeting fix and test
 - [x] Heads-up notification channels fix and test (including agent name and avatar)
-- [ ] System prompt em dash removal and test
+- [x] System prompt distilled voice, no em dashes or markdown, and tests
+- [ ] Multi-message assistant replies and tests
 - [ ] Encrypted vault store and tests
 - [ ] Vault Settings screen
 - [ ] Playwright-style browser semantic snapshot and tests
@@ -117,6 +116,13 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Full verification pass
 
 ## Done log
+
+- 2026-12-29: System prompt voice distilled from roleplay samples and em dashes
+  removed. Prompt now forbids markdown formatting and em dashes, uses lowercase
+  casual texting, blunt direct tone, one question at a time, progressive
+  instructions, and plain failure/limit replies. Added tests asserting no em
+  dash appears in any rendered prompt and the no-em-dash rule is present. Full
+  suite: 536 tests passing.
 
 - 2026-12-29: Heads-up notifications done. Scheduled and approval channels moved to versioned high-importance ids (`scheduled_updates_v2`, `approvals_v2`) with legacy channel cleanup and high priority for pre-Oreo. Notifications now resolve the sender agent via required `AgentStore`, show agent name and avatar on scheduled reminders, keep action titles on approvals, and render avatar bitmaps (photo center-crop or emoji/initial on color) with pixel tests. Full suite: 535 tests passing.
 
@@ -130,5 +136,5 @@ Progress (update this list as each small piece lands and is verified):
 
 ## Next
 
-The next small slice is the system prompt em dash removal. Then the vault and
-browser pieces one at a time.
+The next small slice is multi-message assistant replies and tests. Then the
+vault and browser pieces one at a time.

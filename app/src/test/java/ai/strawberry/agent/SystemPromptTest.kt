@@ -58,11 +58,44 @@ class SystemPromptTest {
         assertTrue(text.startsWith("You are Strawberry, a personal assistant that lives on the user's phone."))
         assertTrue(text.contains("Current local date and time: 2026-12-23 09:30 Wednesday"))
         assertTrue(text.contains("User's time zone: Europe/Berlin"))
-        assertTrue(text.contains("Write like a thoughtful person texting"))
+        assertTrue(text.contains("Text like a real person on their phone in lowercase casual style"))
+        assertTrue(text.contains("Never use em dashes. Use commas, periods, or parentheses instead."))
         assertTrue(text.contains("reply exactly NO_REPLY"))
         assertEquals(
             "You've reached the tool limit. Stop browsing and give the best concise answer you can from what you already have, with source URLs.",
             SystemPrompt.wrapUpNotice,
         )
+    }
+
+    @Test
+    fun `all rendered prompts contain no em dashes and forbid them`() {
+        val now = ZonedDateTime.parse("2026-12-23T09:30:00+01:00[Europe/Berlin]")
+        val supervisor = Agent(
+            id = 1,
+            name = "Strawberry",
+            description = "Supervisor.",
+            instructions = "Help the user.",
+            avatarEmoji = "🍓",
+            avatarColor = "#D95D6E",
+            isSupervisor = true,
+        )
+        val calendar = Agent(
+            id = 2,
+            name = "Calendar",
+            description = "Manages events.",
+            instructions = "Track exams.",
+            avatarEmoji = "🗓️",
+            avatarColor = "#4F8A8B",
+        )
+        val prompts = listOf(
+            SystemPrompt.text(now),
+            SystemPrompt.forAgent(supervisor, listOf(calendar), now),
+            SystemPrompt.forAgent(calendar, listOf(supervisor), now),
+            SystemPrompt.forAgent(calendar, listOf(supervisor), now, delegationAvailable = false),
+        )
+        prompts.forEach { prompt ->
+            assertFalse(prompt.contains('\u2014'))
+            assertTrue(prompt.contains("Never use em dashes. Use commas, periods, or parentheses instead."))
+        }
     }
 }
