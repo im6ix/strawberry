@@ -1,7 +1,7 @@
 # Strawberry Browser Automation, Credential Vault, and Small Fixes Design
 
 Date: 2026-12-29
-Status: Design draft for user review
+Status: Approved design, step-by-step implementation tracked in AGENTS.md
 
 ## Goal
 
