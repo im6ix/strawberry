@@ -58,7 +58,7 @@ app/src/main/java/ai/strawberry/
   schedule/     ScheduleStore, ScheduleScheduler, ScheduledRunExecutor,
                 ProductionBackgroundAgentFactory, CronSchedule, BackgroundPrompt
   approval/     ApprovalManager, approval workers
-  notify/       ScheduleNotifier, AppPresence
+  notify/       ScheduleNotifier, AgentAvatarBitmap, AppPresence
   settings/     SecurePrefs (AES-GCM via KeyProvider), KeystoreKeyProvider
   ui/           Compose screens: chat, home, settings, assist, memory, agents
   calendar/     AndroidCalendarGateway
@@ -81,11 +81,12 @@ Key facts:
   registered per run. Approvals park the loop via `ApprovalRequiredException`
   and resume through `ApprovalManager` checkpoints. Capability gates live in
   `PolicyGate.kt`.
-- `ScheduleCreateTool` currently forces agent-owned schedules to the agent's
-  main thread. `ScheduleNotifier` currently uses default-importance channels
-  `scheduled_updates` and `approvals`.
-- `SystemPrompt.kt` currently contains em dashes in teammate formatting and
-  guidance text.
+- Schedules now target the current thread (`ctx.info.threadId ?: chatId`), not
+  the owning agent's main thread. `ScheduleNotifier` requires `AgentStore`, uses
+  high-importance `scheduled_updates_v2` and `approvals_v2` channels, and shows
+  agent names and avatars in notifications.
+- `SystemPrompt.kt` still contains em dashes in teammate formatting and
+  guidance text; removing them is the next small slice.
 - Secret storage pattern to follow: `SecurePrefs` encrypts with AES/GCM using
   `KeyProvider` (`KeystoreKeyProvider` in production, `FakeKeyProvider` in
   tests). The vault must use its own dedicated key alias.
@@ -96,7 +97,7 @@ Key facts:
 
 Spec: `docs/superpowers/specs/2026-12-29-strawberry-browser-vault-and-fixes-design.md`
 
-Status as of 2026-12-29: spec approved, implementation not started.
+Status as of 2026-12-29: spec approved, implementation in progress.
 
 Progress (update this list as each small piece lands and is verified):
 
@@ -128,5 +129,5 @@ Progress (update this list as each small piece lands and is verified):
 
 ## Next
 
-The next small slice is the heads-up notification channels fix. Then the
-system prompt em dash removal, then the vault and browser pieces one at a time.
+The next small slice is the system prompt em dash removal. Then the vault and
+browser pieces one at a time.
