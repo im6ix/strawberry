@@ -314,7 +314,7 @@ class TurnChainRunnerTest {
     }
 
     @Test
-    fun `delegated streaming stays out of the root event stream`() = runBlocking {
+    fun `delegated messages are emitted and saved with their sender`() = runBlocking {
         val lead = agents.create("Lead", "Lead.", "Lead job.")
         val helper = agents.create("Helper", "Helper.", "Helper job.")
         val thread = store.createMainThread(lead.id)
@@ -326,13 +326,13 @@ class TurnChainRunnerTest {
             ScriptedModel.Step.Answer("Helper answer."),
             ScriptedModel.Step.Answer("Lead answer."),
         )
-        val deltas = mutableListOf<String>()
+        val sent = mutableListOf<Pair<Long, String>>()
 
         runner(model).run(thread.id, "go") { event ->
-            if (event is LoopEvent.AnswerDelta) deltas += event.text
+            if (event is LoopEvent.MessageSent) sent += event.senderAgentId to event.content
         }
 
-        assertEquals(listOf("Lead answer."), deltas)
+        assertEquals(listOf(helper.id to "Helper answer.", lead.id to "Lead answer."), sent)
         assertTrue(store.messages(thread.id).any { it.senderAgentId == helper.id && it.content == "Helper answer." })
     }
 
@@ -468,6 +468,91 @@ class TurnChainRunnerTest {
             oldFile.delete()
             newFile.delete()
         }
+    }
+
+    @Test
+    fun `send_message saves each bubble separately and preserves line breaks`() = runBlocking {
+        val agent = agents.create("Alpha", "Helps.", "Job.")
+        val thread = store.createMainThread(agent.id)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "on it."),
+                id = "msg_1",
+            ),
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "TM271: 30 of 50,\nTM470: 49 of 50"),
+                id = "msg_2",
+            ),
+            ScriptedModel.Step.Stop,
+        )
+        val events = mutableListOf<Pair<Long, String>>()
+
+        val result = runner(model).run(thread.id, "check my grades") { event ->
+            if (event is LoopEvent.MessageSent) {
+                events += event.senderAgentId to event.content
+            }
+        }
+
+        assertEquals(
+            listOf(agent.id to "on it.", agent.id to "TM271: 30 of 50,\nTM470: 49 of 50"),
+            events,
+        )
+        val stored = store.messages(thread.id)
+        assertEquals(listOf("user", "assistant", "assistant"), stored.map { it.role })
+        assertEquals(listOf("on it.", "TM271: 30 of 50,\nTM470: 49 of 50"), stored.drop(1).map { it.content })
+        assertTrue(stored.drop(1).all { it.senderAgentId == agent.id })
+        assertEquals(
+            listOf("on it.", "TM271: 30 of 50,\nTM470: 49 of 50"),
+            result.messages.map { it.content },
+        )
+        assertEquals("on it.\n\nTM271: 30 of 50,\nTM470: 49 of 50", result.answers.single().content)
+    }
+
+    @Test
+    fun `plain final assistant text is ignored when send_message is not used`() = runBlocking {
+        val agent = agents.create("Alpha", "Helps.", "Job.")
+        val thread = store.createMainThread(agent.id)
+        val plain = object : ChatModel {
+            override suspend fun streamChat(
+                req: ChatRequest,
+                onEvent: (StreamEvent) -> Unit,
+            ): ChatResult = ChatResult("plain answer", emptyList())
+        }
+        val result = TurnChainRunner(
+            store = store,
+            agents = agents,
+            client = plain,
+            defaultModel = { "model-a" },
+            clock = clock,
+            zone = ZoneOffset.UTC,
+        ).run(thread.id, "hi")
+
+        assertTrue(result.messages.isEmpty())
+        assertEquals("", result.answers.single().content)
+        assertEquals(listOf("user"), store.messages(thread.id).map { it.role })
+    }
+
+    @Test
+    fun `group mentions let each agent send multiple attributed messages`() = runBlocking {
+        val alpha = agents.create("Alpha", "First.", "First job.")
+        val beta = agents.create("Beta", "Second.", "Second job.")
+        val group = store.createGroupThread(listOf(alpha.id, beta.id), "Team")
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool("send_message", JSONObject().put("text", "beta one"), id = "m1"),
+            ScriptedModel.Step.Tool("send_message", JSONObject().put("text", "beta two"), id = "m2"),
+            ScriptedModel.Step.Stop,
+            ScriptedModel.Step.Tool("send_message", JSONObject().put("text", "alpha one"), id = "m3"),
+            ScriptedModel.Step.Stop,
+        )
+
+        val result = runner(model).run(group.id, "@Beta go first then @Alpha")
+
+        val assistant = store.messages(group.id).filter { it.role == "assistant" }
+        assertEquals(listOf(beta.id, beta.id, alpha.id), assistant.map { it.senderAgentId })
+        assertEquals(listOf("beta one", "beta two", "alpha one"), assistant.map { it.content })
+        assertEquals(listOf("beta one", "beta two", "alpha one"), result.messages.map { it.content })
     }
 
     @Test

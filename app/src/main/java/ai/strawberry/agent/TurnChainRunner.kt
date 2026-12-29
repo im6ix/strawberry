@@ -37,6 +37,7 @@ data class TurnAnswer(
     val agentId: Long,
     val agentName: String,
     val content: String,
+    val messages: List<SentMessage> = emptyList(),
 )
 
 data class TurnChainResult(
@@ -45,6 +46,7 @@ data class TurnChainResult(
     val stoppedAtLimit: Boolean = false,
     val parked: Boolean = false,
     val approvalId: Long? = null,
+    val messages: List<SentMessage> = emptyList(),
 )
 
 /** Runtime configuration for a scheduled background turn chain. */
@@ -143,6 +145,7 @@ class TurnChainRunner(
         } ?: emptyList()
         val turnCounter = intArrayOf(0)
         val answers = mutableListOf<TurnAnswer>()
+        val runMessages = mutableListOf<SentMessage>()
         val chain = ChainState()
         var stoppedAtLimit = false
         var targets: List<Agent> = emptyList()
@@ -165,8 +168,9 @@ class TurnChainRunner(
                     chain = chain,
                     turnCounter = turnCounter,
                     emit = emit,
+                    runMessages = runMessages,
                 )
-                answers += TurnAnswer(target.id, target.name, answer)
+                answers += answer
             }
         } catch (e: LoopParkSignal) {
             val approval = park(
@@ -175,6 +179,7 @@ class TurnChainRunner(
                 targets = targets,
                 targetIndex = targetIndex,
                 answers = answers.toList(),
+                messages = runMessages.toList(),
                 prompt = prompt,
                 promptMessageId = promptMessageId,
                 attachmentPath = attachmentPath,
@@ -188,6 +193,7 @@ class TurnChainRunner(
                 answers = answers.toList(),
                 parked = true,
                 approvalId = approval.id,
+                messages = runMessages.toList(),
             )
         } catch (e: TurnChainStopException) {
             stoppedAtLimit = true
@@ -196,7 +202,7 @@ class TurnChainRunner(
             }
         }
         maybeCompactAsync(threadId)
-        return TurnChainResult(threadId, answers, stoppedAtLimit)
+        return TurnChainResult(threadId, answers, stoppedAtLimit, messages = runMessages.toList())
     }
 
     /**
@@ -223,6 +229,7 @@ class TurnChainRunner(
             val history = store.messageRows(threadId)
             val turnCounter = intArrayOf(0)
             val answers = mutableListOf<TurnAnswer>()
+            val runMessages = mutableListOf<SentMessage>()
             val chain = ChainState()
             var stoppedAtLimit = false
             try {
@@ -236,8 +243,9 @@ class TurnChainRunner(
                     chain = chain,
                     turnCounter = turnCounter,
                     emit = emit,
+                    runMessages = runMessages,
                 )
-                answers += TurnAnswer(target.id, target.name, answer)
+                answers += answer
             } catch (e: LoopParkSignal) {
                 val approval = park(
                     thread = thread,
@@ -245,6 +253,7 @@ class TurnChainRunner(
                     targets = listOf(target),
                     targetIndex = 0,
                     answers = answers.toList(),
+                    messages = runMessages.toList(),
                     prompt = prompt,
                     promptMessageId = null,
                     attachmentPath = null,
@@ -258,6 +267,7 @@ class TurnChainRunner(
                     answers = answers.toList(),
                     parked = true,
                     approvalId = approval.id,
+                    messages = runMessages.toList(),
                 )
             } catch (e: TurnChainStopException) {
                 stoppedAtLimit = true
@@ -266,7 +276,7 @@ class TurnChainRunner(
                 }
             }
             maybeCompactAsync(threadId)
-            TurnChainResult(threadId, answers, stoppedAtLimit)
+            TurnChainResult(threadId, answers, stoppedAtLimit, messages = runMessages.toList())
         }
     }
 
@@ -345,6 +355,9 @@ class TurnChainRunner(
         emit: (LoopEvent) -> Unit,
     ): TurnChainResult {
         val answers = checkpoint.answers.toMutableList()
+        val runMessages = checkpoint.messages.ifEmpty {
+            checkpoint.answers.flatMap { it.messages } + checkpoint.frames.flatMap { it.messages }
+        }.toMutableList()
         val chain = ChainState(checkpoint.visitedSignatures)
         val turnCounter = intArrayOf(checkpoint.turnCounter)
         val frames = checkpoint.frames.toMutableList()
@@ -365,14 +378,15 @@ class TurnChainRunner(
                     action = LoopResume.Result(ToolResult.error("delegated agent is no longer available"))
                     continue
                 }
-                return TurnChainResult(thread.id, answers.toList())
+                return TurnChainResult(thread.id, answers.toList(), messages = runMessages.toList())
             }
             val threadNow = store.thread(thread.id)
-            if (threadNow == null) return TurnChainResult(thread.id, answers.toList())
+            if (threadNow == null) return TurnChainResult(thread.id, answers.toList(), messages = runMessages.toList())
             val cache = PageCache().also { it.restore(snap.cachePages) }
-            val tools = toolsFor(agent, threadNow, cache)
+            val frameMessages = snap.messages.toMutableList()
+            val tools = toolsFor(agent, threadNow, cache, emit, frameMessages, runMessages)
             val registry = ToolRegistry(tools)
-            val runInfo = runInfoFor(agent, snap.depth, threadNow, chain, turnCounter, emit)
+            val runInfo = runInfoFor(agent, snap.depth, threadNow, chain, turnCounter, emit, runMessages)
             val loop = AgentLoop(
                 client = client,
                 registry = registry,
@@ -381,25 +395,28 @@ class TurnChainRunner(
                 systemPrompt = snap.system.content,
                 runInfo = { runInfo },
                 providedToolSchemas = JSONArray(snap.baseToolsJson),
+                sentMessages = { frameMessages.toList() },
             )
             val newMessages = pausedRows.mapNotNull { row ->
                 TranscriptRenderer.toChatMessage(agent.id, speakerNames, row.message)
             }
             try {
-                val answer = loop.resume(snap.model, snap, action, emit, newMessages)
+                loop.resume(snap.model, snap, action, emit, newMessages)
+                val frameAnswer = TurnAnswer(
+                    agentId = agent.id,
+                    agentName = agent.name,
+                    content = combinedMessageText(frameMessages),
+                    messages = frameMessages.toList(),
+                )
                 if (store.threadExists(thread.id)) {
-                    val isBackgroundRoot = background != null && snap.depth == 0
-                    if (!isBackgroundRoot) {
-                        store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
-                    }
-                    recordLearning(agent, thread.id, snap.turn.content, answer)
+                    recordLearning(agent, thread.id, snap.turn.content, frameAnswer.content)
                 }
                 frames.removeAt(frames.lastIndex)
                 if (frames.isEmpty()) {
-                    answers += TurnAnswer(agent.id, agent.name, answer)
+                    answers += frameAnswer
                     break
                 }
-                action = LoopResume.Result(delegateResult(agent, answer))
+                action = LoopResume.Result(delegateResult(agent, frameAnswer.content))
             } catch (e: LoopParkSignal) {
                 val allFrames = frames.dropLast(1) + e.frames
                 val approval = park(
@@ -408,6 +425,7 @@ class TurnChainRunner(
                     targets = checkpoint.targetIds.mapNotNull { agents.get(it) },
                     targetIndex = currentTargetIndex,
                     answers = answers.toList(),
+                    messages = runMessages.toList(),
                     prompt = checkpoint.prompt,
                     promptMessageId = checkpoint.promptMessageId,
                     attachmentPath = checkpoint.attachmentPath,
@@ -421,6 +439,7 @@ class TurnChainRunner(
                     answers = answers.toList(),
                     parked = true,
                     approvalId = approval.id,
+                    messages = runMessages.toList(),
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -429,7 +448,7 @@ class TurnChainRunner(
                     store.saveMessage(thread.id, "system", NOTICE_TURN_LIMIT)
                 }
                 maybeCompactAsync(thread.id)
-                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true)
+                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true, messages = runMessages.toList())
             } catch (e: Exception) {
                 if (frames.size > 1) {
                     frames.removeAt(frames.lastIndex)
@@ -443,7 +462,8 @@ class TurnChainRunner(
         }
 
         // The resumed root frame finished; continue any remaining root targets for the message.
-        val threadNow = store.thread(thread.id) ?: return TurnChainResult(thread.id, answers.toList())
+        val threadNow = store.thread(thread.id)
+            ?: return TurnChainResult(thread.id, answers.toList(), messages = runMessages.toList())
         val targetIds = checkpoint.targetIds
         for (index in (currentTargetIndex + 1) until targetIds.size) {
             currentTargetIndex = index
@@ -461,8 +481,9 @@ class TurnChainRunner(
                     chain = chain,
                     turnCounter = turnCounter,
                     emit = emit,
+                    runMessages = runMessages,
                 )
-                answers += TurnAnswer(target.id, target.name, answer)
+                answers += answer
             } catch (e: LoopParkSignal) {
                 val approval = park(
                     thread = threadNow,
@@ -470,6 +491,7 @@ class TurnChainRunner(
                     targets = targetIds.mapNotNull { agents.get(it) },
                     targetIndex = currentTargetIndex,
                     answers = answers.toList(),
+                    messages = runMessages.toList(),
                     prompt = checkpoint.prompt,
                     promptMessageId = checkpoint.promptMessageId,
                     attachmentPath = checkpoint.attachmentPath,
@@ -483,17 +505,18 @@ class TurnChainRunner(
                     answers = answers.toList(),
                     parked = true,
                     approvalId = approval.id,
+                    messages = runMessages.toList(),
                 )
             } catch (e: TurnChainStopException) {
                 if (store.threadExists(thread.id)) {
                     store.saveMessage(thread.id, "system", NOTICE_TURN_LIMIT)
                 }
                 maybeCompactAsync(thread.id)
-                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true)
+                return TurnChainResult(thread.id, answers.toList(), stoppedAtLimit = true, messages = runMessages.toList())
             }
         }
         maybeCompactAsync(thread.id)
-        return TurnChainResult(thread.id, answers.toList())
+        return TurnChainResult(thread.id, answers.toList(), messages = runMessages.toList())
     }
 
     private fun historyForPrompt(
@@ -513,8 +536,34 @@ class TurnChainRunner(
         agent: Agent,
         thread: AgentThread,
         cache: PageCache,
+        emit: (LoopEvent) -> Unit,
+        frameMessages: MutableList<SentMessage>,
+        runMessages: MutableList<SentMessage>,
     ): List<Tool> {
         val tools = toolFactory(agent, thread, cache).toMutableList()
+        if (tools.none { it.name == SendMessageTool.NAME }) {
+            tools += SendMessageTool { text ->
+                if (background == null) {
+                    val saved = runCatching {
+                        store.saveAgentMessage(thread.id, agent.id, "assistant", text)
+                    }.getOrNull()
+                    if (saved == null) {
+                        ToolResult.error("message could not be saved")
+                    } else {
+                        val message = SentMessage(agent.id, text)
+                        frameMessages += message
+                        runMessages += message
+                        emit(LoopEvent.MessageSent(agent.id, text))
+                        ToolResult(true, JSONObject().put("sent", true))
+                    }
+                } else {
+                    val message = SentMessage(agent.id, text)
+                    frameMessages += message
+                    runMessages += message
+                    ToolResult(true, JSONObject().put("sent", true))
+                }
+            }
+        }
         if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
         if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
         if (tools.none { it.name == RememberTool.NAME }) tools += RememberTool(memoryStore, clock)
@@ -542,6 +591,7 @@ class TurnChainRunner(
         chain: ChainState,
         turnCounter: IntArray,
         emit: (LoopEvent) -> Unit,
+        runMessages: MutableList<SentMessage>,
     ): RunInfo = RunInfo(
         chatId = thread.id,
         modelId = agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel(),
@@ -560,6 +610,7 @@ class TurnChainRunner(
                 task = task,
                 turnCounter = turnCounter,
                 emit = emit,
+                runMessages = runMessages,
             )
         },
         agentName = agent.name,
@@ -577,7 +628,8 @@ class TurnChainRunner(
         chain: ChainState,
         turnCounter: IntArray,
         emit: (LoopEvent) -> Unit,
-    ): String {
+        runMessages: MutableList<SentMessage>,
+    ): TurnAnswer {
         if (turnCounter[0] >= limits.maxAgentTurns) {
             throw TurnChainStopException("agent turn limit reached")
         }
@@ -585,7 +637,8 @@ class TurnChainRunner(
 
         val model = agent.modelId?.takeIf { it.isNotBlank() } ?: defaultModel()
         val cache = PageCache()
-        val tools = toolsFor(agent, thread, cache)
+        val frameMessages = mutableListOf<SentMessage>()
+        val tools = toolsFor(agent, thread, cache, emit, frameMessages, runMessages)
         val registry = ToolRegistry(tools)
         val names = agents.list().associate { it.id to it.name }
         val systemPrompt = SystemPrompt.forAgent(
@@ -614,7 +667,7 @@ class TurnChainRunner(
             turnImages = images,
             memoryPrompt = memoryPrompt,
         )
-        val runInfo = runInfoFor(agent, depth, thread, chain, turnCounter, emit)
+        val runInfo = runInfoFor(agent, depth, thread, chain, turnCounter, emit, runMessages)
             .copy(modelId = model)
         val loop = AgentLoop(
             client = client,
@@ -624,17 +677,23 @@ class TurnChainRunner(
             systemPrompt = assembled.systemPrompt,
             runInfo = { runInfo },
             providedToolSchemas = assembled.toolSchemas,
+            sentMessages = { frameMessages.toList() },
         )
-        val answer = loop.run(model, assembled.turn, assembled.history, emit)
+        loop.run(model, assembled.turn, assembled.history, emit)
+        val frameAnswer = TurnAnswer(
+            agentId = agent.id,
+            agentName = agent.name,
+            content = combinedMessageText(frameMessages),
+            messages = frameMessages.toList(),
+        )
         if (store.threadExists(thread.id)) {
-            val isBackgroundRoot = background != null && depth == 0
-            if (!isBackgroundRoot) {
-                store.saveAgentMessage(thread.id, agent.id, "assistant", answer)
-            }
-            recordLearning(agent, thread.id, turnText, answer)
+            recordLearning(agent, thread.id, turnText, frameAnswer.content)
         }
-        return answer
+        return frameAnswer
     }
+
+    private fun combinedMessageText(messages: List<SentMessage>): String =
+        messages.joinToString("\n\n") { it.content }
 
     private suspend fun recordLearning(
         agent: Agent,
@@ -666,6 +725,7 @@ class TurnChainRunner(
         targets: List<Agent>,
         targetIndex: Int,
         answers: List<TurnAnswer>,
+        messages: List<SentMessage>,
         prompt: String,
         promptMessageId: Long?,
         attachmentPath: String?,
@@ -689,6 +749,7 @@ class TurnChainRunner(
             targetIds = targets.map { it.id },
             targetIndex = targetIndex,
             answers = answers,
+            messages = messages,
             turnCounter = turnCounter,
             visitedSignatures = chain.visitedSignatures.toSet(),
             prompt = prompt,
@@ -735,6 +796,7 @@ class TurnChainRunner(
         task: String,
         turnCounter: IntArray,
         emit: (LoopEvent) -> Unit,
+        runMessages: MutableList<SentMessage>,
     ): ToolResult {
         val target = agents.list().firstOrNull {
             it.name.equals(targetName.trim(), ignoreCase = true) ||
@@ -771,12 +833,13 @@ class TurnChainRunner(
                 chain = chain,
                 turnCounter = turnCounter,
                 emit = { event ->
-                    // Keep nested streaming out of the root answer; its final message is persisted
-                    // as a visible thread message and returned to the caller as the tool result.
+                    // Keep nested streaming out of the root answer; its sent messages are returned
+                    // to the caller as the tool result and shown in the thread.
                     if (event !is LoopEvent.AnswerDelta && event !is LoopEvent.Done) emit(event)
                 },
+                runMessages = runMessages,
             )
-            delegateResult(target, answer)
+            delegateResult(target, answer.content)
         } catch (e: CancellationException) {
             throw e
         } catch (e: TurnChainStopException) {

@@ -91,16 +91,19 @@ class ChatViewModelTest : ChatViewModelTestBase() {
         val gate = CompletableDeferred<Unit>()
         var calls = 0
         val model = LambdaChatModel { _, onEvent ->
-            if (calls++ == 0) {
-                onEvent(StreamEvent.TextDelta("Let me look that up."))
-                ChatResult(
-                    "Let me look that up.",
-                    listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")),
-                )
-            } else {
-                gate.await()
-                onEvent(StreamEvent.TextDelta("Final answer."))
-                ChatResult("Final answer.", emptyList())
+            when (calls++) {
+                0 -> {
+                    onEvent(StreamEvent.TextDelta("Let me look that up."))
+                    ChatResult(
+                        "Let me look that up.",
+                        listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")),
+                    )
+                }
+                1 -> {
+                    gate.await()
+                    sendMessageResult("Final answer.")
+                }
+                else -> ChatResult("", emptyList())
             }
         }
         val tool = TestTool("browse_probe") { _, _ -> ToolResult(true, JSONObject()) }
@@ -118,6 +121,58 @@ class ChatViewModelTest : ChatViewModelTestBase() {
                 StoredMessage("assistant", "Final answer.", senderAgentId = strawberryId()),
             ),
             state.transcript,
+        )
+    }
+
+    @Test
+    fun `send_message bubbles appear live without tool feed rows`() {
+        val gate = CompletableDeferred<Unit>()
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "on it."),
+                id = "msg_1",
+            ),
+            ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_probe"),
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "TM271: 30 of 50,\nTM470: 49 of 50"),
+                id = "msg_2",
+            ),
+            ScriptedModel.Step.Stop,
+        )
+        val probe = TestTool("browse_probe") { _, _ ->
+            gate.await()
+            ToolResult(true, JSONObject())
+        }
+        val vm = viewModel(model = model, toolFactory = { _, _ -> listOf(probe) })
+
+        vm.send("check my grades")
+
+        val live = vm.state.value
+        assertEquals(listOf("user", "assistant"), live.transcript.map { it.role })
+        assertEquals("on it.", live.transcript.last().content)
+        assertEquals(strawberryId(), live.transcript.last().senderAgentId)
+        assertTrue(live.isRunning)
+        assertTrue(
+            live.feed.none {
+                it is FeedItem.ToolStarted && it.name == "send_message"
+            },
+        )
+
+        gate.complete(Unit)
+        val done = vm.await { !it.isRunning }
+
+        assertEquals(
+            listOf("check my grades", "on it.", "TM271: 30 of 50,\nTM470: 49 of 50"),
+            done.transcript.map { it.content },
+        )
+        assertEquals(listOf("user", "assistant", "assistant"), done.transcript.map { it.role })
+        assertTrue(
+            done.feed.none {
+                (it is FeedItem.ToolStarted && it.name == "send_message") ||
+                    (it is FeedItem.ToolFinished && it.name == "send_message")
+            },
         )
     }
 
@@ -158,27 +213,28 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     @Test
     fun `stop cancels a held-open stream and the next send runs clean`() {
         HeldOpenStream().use { stream ->
-            var runs = 0
+            var calls = 0
             val firstReturned = CompletableDeferred<Unit>()
             val model = LambdaChatModel { _, onEvent ->
-                if (++runs == 1) {
-                    try {
-                        GoApiClient(stream.url, "test-key").streamChat(
-                            ChatRequest(
-                                "deepseek-v4-flash",
-                                listOf(ChatMessage("user", "first")),
-                                JSONArray(),
-                            ),
-                        ) { event ->
-                            if (event is StreamEvent.TextDelta) onEvent(event)
-                        }.content
-                    } finally {
-                        firstReturned.complete(Unit)
+                when (calls++) {
+                    0 -> {
+                        try {
+                            GoApiClient(stream.url, "test-key").streamChat(
+                                ChatRequest(
+                                    "deepseek-v4-flash",
+                                    listOf(ChatMessage("user", "first")),
+                                    JSONArray(),
+                                ),
+                            ) { event ->
+                                if (event is StreamEvent.TextDelta) onEvent(event)
+                            }.content
+                        } finally {
+                            firstReturned.complete(Unit)
+                        }
+                        ChatResult("", emptyList())
                     }
-                    ChatResult("", emptyList())
-                } else {
-                    onEvent(StreamEvent.TextDelta("fresh answer"))
-                    ChatResult("fresh answer", emptyList())
+                    1 -> sendMessageResult("fresh answer")
+                    else -> ChatResult("", emptyList())
                 }
             }
             val vm = viewModel(model = model)
@@ -208,15 +264,16 @@ class ChatViewModelTest : ChatViewModelTestBase() {
         val gate = CompletableDeferred<Unit>()
         var runs = 0
         val model = LambdaChatModel { _, onEvent ->
-            if (++runs == 1) {
-                withContext(NonCancellable) {
-                    gate.await()
-                    onEvent(StreamEvent.TextDelta("late"))
+            when (++runs) {
+                1 -> {
+                    withContext(NonCancellable) {
+                        gate.await()
+                        onEvent(StreamEvent.TextDelta("late"))
+                    }
+                    ChatResult("old answer", emptyList())
                 }
-                ChatResult("old answer", emptyList())
-            } else {
-                onEvent(StreamEvent.TextDelta("new answer"))
-                ChatResult("new answer", emptyList())
+                2 -> sendMessageResult("new answer")
+                else -> ChatResult("", emptyList())
             }
         }
         val vm = viewModel(model = model)
@@ -341,15 +398,14 @@ class ChatViewModelTest : ChatViewModelTestBase() {
     @Test
     fun `a new run clears the previous interact url`() {
         var calls = 0
-        val model = LambdaChatModel { _, onEvent ->
-            if (calls++ == 0) {
-                ChatResult(
+        val model = LambdaChatModel { _, _ ->
+            when (calls++) {
+                0 -> ChatResult(
                     "",
                     listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")),
                 )
-            } else {
-                onEvent(StreamEvent.TextDelta("done"))
-                ChatResult("done", emptyList())
+                1 -> sendMessageResult("done")
+                else -> ChatResult("", emptyList())
             }
         }
         val tool = TestTool("browse_probe") { _, ctx ->

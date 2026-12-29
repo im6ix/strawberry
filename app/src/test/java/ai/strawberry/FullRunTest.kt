@@ -85,7 +85,12 @@ class FullRunTest {
         server.enqueue(
             MockResponse()
                 .setHeader("Content-Type", "text/event-stream")
-                .setBody(fixture("text.sse")),
+                .setBody(fixture("sendmessage.sse")),
+        )
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: [DONE]\n\n"),
         )
 
         val html = """

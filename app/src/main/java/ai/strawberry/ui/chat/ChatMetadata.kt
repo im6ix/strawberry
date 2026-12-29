@@ -2,11 +2,13 @@ package ai.strawberry.ui.chat
 
 import ai.strawberry.agent.ActivityEvent
 import ai.strawberry.agent.LoopEvent
+import ai.strawberry.agent.SendMessageTool
 import ai.strawberry.net.ModelCatalog
 import ai.strawberry.store.Agent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.AgentThread
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.AgentVisual
 import ai.strawberry.ui.common.toVisual
@@ -103,11 +105,17 @@ internal fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiSt
     is LoopEvent.AnswerDelta -> copy(answer = answer + event.text)
     // Any text streamed before a tool call is preamble, not the final answer; clear it
     // so the live document starts clean when the model's next response streams in.
-    is LoopEvent.ToolStarted -> copy(
-        answer = "",
-        feed = feed + FeedItem.ToolStarted(event.name, event.args),
-    )
-    is LoopEvent.ToolFinished -> {
+    is LoopEvent.ToolStarted -> if (event.name == SendMessageTool.NAME) {
+        copy(answer = "")
+    } else {
+        copy(
+            answer = "",
+            feed = feed + FeedItem.ToolStarted(event.name, event.args),
+        )
+    }
+    is LoopEvent.ToolFinished -> if (toolName == SendMessageTool.NAME) {
+        this
+    } else {
         val hits = if (toolName == "web_search" && event.result.ok) {
             event.result.json.optJSONArray("results")?.length()
         } else {
@@ -115,6 +123,13 @@ internal fun ChatUiState.withEvent(event: LoopEvent, toolName: String): ChatUiSt
         }
         copy(feed = feed + FeedItem.ToolFinished(toolName, event.result.ok, hits))
     }
+    is LoopEvent.MessageSent -> copy(
+        transcript = transcript + StoredMessage(
+            role = "assistant",
+            content = event.content,
+            senderAgentId = event.senderAgentId,
+        ),
+    )
     is ActivityEvent.Searching -> copy(feed = feed + FeedItem.Searching(event.query))
     is ActivityEvent.Visiting -> copy(feed = feed + FeedItem.Visiting(event.url))
     is ActivityEvent.Stuck -> copy(feed = feed + FeedItem.Stuck(event.url))

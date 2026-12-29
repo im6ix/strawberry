@@ -108,7 +108,7 @@ class ProductionBackgroundAgentFactory(
         return object : BackgroundAgent {
             private var closed = false
 
-            override suspend fun run(prompt: String): String {
+            override suspend fun run(prompt: String): List<ai.strawberry.agent.SentMessage> {
                 val result = runner.runBackground(prompt) { }
                 if (result.parked) {
                     val approvalId = result.approvalId
@@ -118,7 +118,7 @@ class ProductionBackgroundAgentFactory(
                 if (result.stoppedAtLimit) {
                     throw IllegalStateException("the agent turn limit was reached")
                 }
-                return result.answers.lastOrNull()?.content.orEmpty()
+                return result.messages
             }
 
             override fun close() {
@@ -173,7 +173,7 @@ class ProductionBackgroundAgentFactory(
             if (result.stoppedAtLimit) {
                 return BackgroundResumeResult.Failed("the agent turn limit was reached", null)
             }
-            return BackgroundResumeResult.Answer(result.answers.lastOrNull()?.content.orEmpty())
+            return BackgroundResumeResult.Answer(result.messages)
         } catch (e: CancellationException) {
             throw e
         } finally {

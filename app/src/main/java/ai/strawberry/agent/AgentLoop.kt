@@ -27,6 +27,7 @@ data class LoopSnapshot(
     val lastText: String,
     val pendingCalls: List<PendingToolCall>,
     val cachePages: List<ai.strawberry.browse.ExtractedPage>,
+    val messages: List<SentMessage> = emptyList(),
 )
 
 /** Unwinds a chain to the runtime with the deepest approval and every suspended loop frame. */
@@ -60,6 +61,7 @@ class AgentLoop(
     private val systemPrompt: String = SystemPrompt.text(ZonedDateTime.now()),
     private val runInfo: (String) -> RunInfo = { RunInfo() },
     private val providedToolSchemas: JSONArray? = null,
+    private val sentMessages: () -> List<SentMessage> = { emptyList() },
 ) {
 
     private class BudgetedPrompt(
@@ -240,6 +242,7 @@ class AgentLoop(
         lastText = state.lastText,
         pendingCalls = state.pendingCalls.toList(),
         cachePages = ctx.cache.snapshot(),
+        messages = sentMessages(),
     )
 
     /**

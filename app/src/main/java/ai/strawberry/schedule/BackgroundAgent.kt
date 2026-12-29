@@ -1,8 +1,10 @@
 package ai.strawberry.schedule
 
+import ai.strawberry.agent.SentMessage
+
 /** One fresh background agent instance for a single scheduled run. */
 interface BackgroundAgent {
-    suspend fun run(prompt: String): String
+    suspend fun run(prompt: String): List<SentMessage>
     fun close() {}
 }
 

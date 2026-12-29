@@ -34,7 +34,7 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **536 tests passing**
+  `app/src/test/java/ai/strawberry`. Current baseline: **546 tests passing**
   (verified 2026-12-29).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
@@ -83,9 +83,10 @@ Key facts:
   the owning agent's main thread. `ScheduleNotifier` requires `AgentStore`, uses
   high-importance `scheduled_updates_v2` and `approvals_v2` channels, and shows
   agent names and avatars in notifications.
-- `SystemPrompt.kt` now uses a distilled blunt lowercase texting voice with
-  no markdown or em dashes. Runtime delivery of multiple short assistant
-  messages is still a separate feature to add.
+- `SystemPrompt.kt` uses a distilled blunt lowercase texting voice with no
+  markdown or em dashes. All agent messages go through the `send_message` tool,
+  which stores and streams each bubble separately in direct, group, delegated,
+  and background runs. Background runs deliver one notification when finished.
 - Secret storage pattern to follow: `SecurePrefs` encrypts with AES/GCM using
   `KeyProvider` (`KeystoreKeyProvider` in production, `FakeKeyProvider` in
   tests). The vault must use its own dedicated key alias.
@@ -104,7 +105,7 @@ Progress (update this list as each small piece lands and is verified):
 - [x] Reminder thread targeting fix and test
 - [x] Heads-up notification channels fix and test (including agent name and avatar)
 - [x] System prompt distilled voice, no em dashes or markdown, and tests
-- [ ] Multi-message assistant replies and tests
+- [x] Multi-message assistant replies via `send_message` and tests
 - [ ] Encrypted vault store and tests
 - [ ] Vault Settings screen
 - [ ] Playwright-style browser semantic snapshot and tests
@@ -116,6 +117,16 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Full verification pass
 
 ## Done log
+
+- 2026-12-29: Multi-message assistant replies implemented via the always-available
+  `send_message` tool. Each call stores one assistant bubble immediately and emits
+  live transcript updates in direct and group chats; `send_message` tool feed rows
+  are hidden. Plain final assistant text is ignored. Delegated messages are stored
+  and returned as the delegate result. Scheduled background runs collect messages,
+  save them at completion, and post one notification using the last message;
+  monitor runs with no message stay quiet. Prompt and background prompt updated;
+  circuit tests added and existing scripts migrated. Full suite: 546 tests
+  passing.
 
 - 2026-12-29: System prompt voice distilled from roleplay samples and em dashes
   removed. Prompt now forbids markdown formatting and em dashes, uses lowercase
@@ -136,5 +147,5 @@ Progress (update this list as each small piece lands and is verified):
 
 ## Next
 
-The next small slice is multi-message assistant replies and tests. Then the
-vault and browser pieces one at a time.
+The next small slice is the encrypted vault store and tests. Then the vault
+Settings screen and browser pieces one at a time.

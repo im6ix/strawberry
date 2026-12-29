@@ -5,6 +5,7 @@ import ai.strawberry.agent.ChainCheckpoint
 import ai.strawberry.agent.ChainCheckpointCodec
 import ai.strawberry.agent.LoopEvent
 import ai.strawberry.agent.LoopResume
+import ai.strawberry.agent.SentMessage
 import ai.strawberry.agent.SpawnProposal
 import ai.strawberry.agent.TurnChainResult
 import ai.strawberry.agent.TurnChainRunner
@@ -44,7 +45,7 @@ sealed class ApprovalResult {
 
 /** Outcome of resuming a scheduled background run's parked checkpoint. */
 sealed class BackgroundResumeResult {
-    data class Answer(val text: String) : BackgroundResumeResult()
+    data class Answer(val messages: List<SentMessage>) : BackgroundResumeResult()
     data class Parked(val approvalId: Long) : BackgroundResumeResult()
     data class Failed(val reason: String, val technical: String? = null) : BackgroundResumeResult()
 }
@@ -509,7 +510,7 @@ class ApprovalManager(
         return try {
             when (val outcome = resume(currentApproval, currentCheckpoint, decision, emit)) {
                 is BackgroundResumeResult.Answer -> {
-                    deliverBackgroundAnswer(currentApproval, currentCheckpoint, outcome.text)
+                    deliverBackgroundAnswer(currentApproval, currentCheckpoint, outcome.messages)
                 }
                 is BackgroundResumeResult.Parked -> {
                     ApprovalResult.ParkedAgain(currentApproval, outcome.approvalId)
@@ -547,7 +548,7 @@ class ApprovalManager(
     private fun deliverBackgroundAnswer(
         approval: Approval,
         checkpoint: ChainCheckpoint,
-        answer: String,
+        messages: List<SentMessage>,
     ): ApprovalResult {
         stoppedDeliveryResult(approval, checkpoint)?.let { return it }
         val background = checkpoint.background
@@ -582,7 +583,12 @@ class ApprovalManager(
             approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
             return ApprovalResult.Dropped(approval, "schedule changed")
         }
-        if (schedule.mode == ScheduleMode.MONITOR && answer.trim().equals("NO_REPLY", ignoreCase = true)) {
+        val cleaned = messages
+            .map { SentMessage(it.agentId, it.content.trim()) }
+            .filter { it.content.isNotEmpty() }
+        if (schedule.mode == ScheduleMode.MONITOR &&
+            (cleaned.isEmpty() || cleaned.all { it.content.equals("NO_REPLY", ignoreCase = true) })
+        ) {
             scheduleStore?.finishParkedRun(
                 runId = background.scheduleRunId,
                 status = RunStatus.SUCCEEDED,
@@ -591,7 +597,7 @@ class ApprovalManager(
             approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
             return ApprovalResult.Completed(approval, null)
         }
-        if (answer.isBlank()) {
+        if (cleaned.isEmpty()) {
             return deliverBackgroundFailure(
                 approval = approval,
                 checkpoint = checkpoint,
@@ -599,13 +605,24 @@ class ApprovalManager(
                 technical = "empty answer",
             )
         }
-        val sender = schedule.agentId.takeIf { it > 0L }
+        val defaultSender = schedule.agentId.takeIf { it > 0L }
             ?: chatStore.threadOwnerAgentId(schedule.threadId)
             ?: approval.requestingAgentId
-        val messageId = runCatching {
-            chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", answer)
-        }.getOrNull()
-        if (messageId == null) {
+        val savedIds = mutableListOf<Long>()
+        var saveFailed = false
+        for (message in cleaned) {
+            val sender = message.agentId.takeIf { it > 0L } ?: defaultSender
+            val id = runCatching {
+                chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", message.content)
+            }.getOrNull()
+            if (id == null) {
+                saveFailed = true
+                break
+            }
+            savedIds += id
+        }
+        if (saveFailed || savedIds.isEmpty()) {
+            savedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
             scheduleStore?.finishParkedRun(
                 runId = background.scheduleRunId,
                 status = RunStatus.FAILED,
@@ -615,6 +632,8 @@ class ApprovalManager(
             approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
             return ApprovalResult.Failed(approval, "chat message could not be saved")
         }
+        val messageId = savedIds.last()
+        val lastText = cleaned.last().content
         scheduleStore?.finishParkedRun(
             runId = background.scheduleRunId,
             status = RunStatus.SUCCEEDED,
@@ -623,8 +642,10 @@ class ApprovalManager(
         )
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
         runCatching { chatEvents.notifyChanged(schedule.threadId) }
-        runCatching { notifier.notify(schedule.threadId, sender, schedule.title, answer, messageId.toInt()) }
-        return ApprovalResult.Completed(approval, answer)
+        runCatching {
+            notifier.notify(schedule.threadId, defaultSender, schedule.title, lastText, messageId.toInt())
+        }
+        return ApprovalResult.Completed(approval, lastText)
     }
 
     private fun deliverBackgroundFailure(

@@ -186,44 +186,49 @@ class ChatViewModelSpawnedRunTest {
         val approvals = ApprovalStore(RuntimeEnvironment.getApplication())
         val helperEntered = CompletableDeferred<Unit>()
         val helperRelease = CompletableDeferred<Unit>()
-        var calls = 0
+        var parentSpawned = false
+        var parentReplySent = false
+        var helperStarted = false
         val model = object : ChatModel {
             override suspend fun streamChat(
                 req: ChatRequest,
                 onEvent: (StreamEvent) -> Unit,
             ): ChatResult {
-                calls++
-                return when (calls) {
-                    1 -> {
-                        val args = JSONObject()
-                            .put("name", "University")
-                            .put("avatar", "🎓")
-                            .put("description", "Checks the portal.")
-                            .put("instructions", "Check the portal daily.")
-                            .put("task", "Check the university website now.")
-                        ChatResult(
-                            "",
-                            listOf(
-                                PendingToolCall(
-                                    index = 0,
-                                    id = "call_spawn",
-                                    name = "spawn_agent",
-                                    args = args.toString(),
-                                ),
-                            ),
-                        )
-                    }
-                    2 -> {
+                val system = req.messages.firstOrNull { it.role == "system" }?.content.orEmpty()
+                if (system.startsWith("You are University")) {
+                    if (!helperStarted) {
+                        helperStarted = true
                         helperEntered.complete(Unit)
                         helperRelease.await()
-                        onEvent(StreamEvent.TextDelta("Portal has a new notice."))
-                        ChatResult("Portal has a new notice.", emptyList())
+                        return sendMessageResult("Portal has a new notice.")
                     }
-                    else -> {
-                        onEvent(StreamEvent.TextDelta("Created University."))
-                        ChatResult("Created University.", emptyList())
-                    }
+                    return ChatResult("", emptyList())
                 }
+                if (!parentSpawned) {
+                    parentSpawned = true
+                    val args = JSONObject()
+                        .put("name", "University")
+                        .put("avatar", "🎓")
+                        .put("description", "Checks the portal.")
+                        .put("instructions", "Check the portal daily.")
+                        .put("task", "Check the university website now.")
+                    return ChatResult(
+                        "",
+                        listOf(
+                            PendingToolCall(
+                                index = 0,
+                                id = "call_spawn",
+                                name = "spawn_agent",
+                                args = args.toString(),
+                            ),
+                        ),
+                    )
+                }
+                if (!parentReplySent) {
+                    parentReplySent = true
+                    return sendMessageResult("Created University.")
+                }
+                return ChatResult("", emptyList())
             }
         }
         val events = ChatEvents()

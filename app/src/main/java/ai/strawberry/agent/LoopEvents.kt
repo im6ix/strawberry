@@ -6,6 +6,7 @@ sealed class LoopEvent {
     data class AnswerDelta(val text: String) : LoopEvent()
     data class ToolStarted(val name: String, val args: JSONObject) : LoopEvent()
     data class ToolFinished(val result: ToolResult) : LoopEvent()
+    data class MessageSent(val senderAgentId: Long, val content: String) : LoopEvent()
     data object WrapUpNotice : LoopEvent()
     data class Done(val visitedPages: Int) : LoopEvent()
 }

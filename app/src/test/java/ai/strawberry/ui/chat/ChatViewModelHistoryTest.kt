@@ -79,12 +79,18 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         val prompts = mutableListOf<String>()
         var calls = 0
         val model = LambdaChatModel { request, _ ->
-            prompts += request.messages.last().content
-            if (calls++ == 0) {
-                drain.await()
-                ChatResult("old answer", emptyList())
-            } else {
-                ChatResult("fresh answer", emptyList())
+            when (calls++) {
+                0 -> {
+                    prompts += request.messages.last().content
+                    drain.await()
+                    sendMessageResult("old answer")
+                }
+                1 -> ChatResult("", emptyList())
+                2 -> {
+                    prompts += request.messages.last().content
+                    sendMessageResult("fresh answer")
+                }
+                else -> ChatResult("", emptyList())
             }
         }
         val vm = viewModel(store = store, model = model)
@@ -134,12 +140,11 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
         val store = ChatStore(app)
         val drain = CompletableDeferred<Unit>()
         var calls = 0
-        val model = LambdaChatModel { _, onEvent ->
-            if (calls++ == 0) {
-                ChatResult("", listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")))
-            } else {
-                onEvent(StreamEvent.TextDelta("A answer"))
-                ChatResult("A answer", emptyList())
+        val model = LambdaChatModel { _, _ ->
+            when (calls++) {
+                0 -> ChatResult("", listOf(PendingToolCall(0, "call_1", "browse_probe", "{}")))
+                1 -> sendMessageResult("A answer")
+                else -> ChatResult("", emptyList())
             }
         }
         val tool = TestTool("browse_probe") { _, ctx ->
@@ -359,9 +364,15 @@ class ChatViewModelHistoryTest : ChatViewModelTestBase() {
     @Test
     fun `stored default model seeds the session and new chats`() {
         val models = mutableListOf<String>()
+        var calls = 0
         val model = LambdaChatModel { request, _ ->
-            models += request.model
-            ChatResult("ok", emptyList())
+            when (calls++) {
+                0 -> {
+                    models += request.model
+                    sendMessageResult("ok")
+                }
+                else -> ChatResult("", emptyList())
+            }
         }
         val vm = viewModel(model = model, defaultModel = { "kimi-k3" })
 

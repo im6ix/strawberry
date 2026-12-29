@@ -31,6 +31,9 @@ data class ToolResult(val ok: Boolean, val json: JSONObject) {
 
 data class ScheduleRunContext(val scheduleId: Long, val runId: Long)
 
+/** One user-visible assistant message emitted through the send_message tool. */
+data class SentMessage(val agentId: Long, val content: String)
+
 data class RunInfo(
     val chatId: Long? = null,
     val modelId: String? = null,

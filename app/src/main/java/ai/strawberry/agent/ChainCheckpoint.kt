@@ -25,6 +25,7 @@ data class ChainCheckpoint(
     val targetIds: List<Long>,
     val targetIndex: Int,
     val answers: List<TurnAnswer>,
+    val messages: List<SentMessage> = emptyList(),
     val turnCounter: Int,
     val visitedSignatures: Set<String>,
     val prompt: String,
@@ -79,11 +80,13 @@ object ChainCheckpointCodec {
                         JSONObject()
                             .put("agentId", answer.agentId)
                             .put("agentName", answer.agentName)
-                            .put("content", answer.content),
+                            .put("content", answer.content)
+                            .put("messages", sentMessagesToJson(answer.messages)),
                     )
                 }
             },
         )
+        .put("messages", sentMessagesToJson(checkpoint.messages))
         .put("turnCounter", checkpoint.turnCounter)
         .put("visitedSignatures", JSONArray(checkpoint.visitedSignatures.toList()))
         .put("prompt", checkpoint.prompt)
@@ -122,6 +125,7 @@ object ChainCheckpointCodec {
                             agentId = item.optLong("agentId"),
                             agentName = item.optString("agentName"),
                             content = item.optString("content"),
+                            messages = sentMessagesFromJson(item.optJSONArray("messages")),
                         ),
                     )
                 }
@@ -158,6 +162,7 @@ object ChainCheckpointCodec {
             },
             targetIndex = root.optInt("targetIndex"),
             answers = answers,
+            messages = sentMessagesFromJson(root.optJSONArray("messages")),
             turnCounter = root.optInt("turnCounter"),
             visitedSignatures = visited,
             prompt = root.optString("prompt"),
@@ -186,6 +191,7 @@ object ChainCheckpointCodec {
         .put("promptToolsJson", snapshot.promptToolsJson)
         .put("executed", snapshot.executed)
         .put("lastText", snapshot.lastText)
+        .put("messages", sentMessagesToJson(snapshot.messages))
         .put(
             "pendingCalls",
             JSONArray().apply { snapshot.pendingCalls.forEach { put(toolCallToJson(it)) } },
@@ -209,7 +215,28 @@ object ChainCheckpointCodec {
         lastText = json.optString("lastText"),
         pendingCalls = toolCallsFromJson(json.optJSONArray("pendingCalls")),
         cachePages = pagesFromJson(json.optJSONArray("cachePages")),
+        messages = sentMessagesFromJson(json.optJSONArray("messages")),
     )
+
+    private fun sentMessagesToJson(messages: List<SentMessage>): JSONArray = JSONArray().apply {
+        messages.forEach { message ->
+            put(
+                JSONObject()
+                    .put("agentId", message.agentId)
+                    .put("content", message.content),
+            )
+        }
+    }
+
+    private fun sentMessagesFromJson(array: JSONArray?): List<SentMessage> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                add(SentMessage(item.optLong("agentId"), item.optString("content")))
+            }
+        }
+    }
 
     private fun messageToJson(message: ChatMessage): JSONObject = JSONObject()
         .put("role", message.role)

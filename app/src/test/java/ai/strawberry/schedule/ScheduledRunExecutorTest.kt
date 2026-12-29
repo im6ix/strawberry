@@ -1,5 +1,6 @@
 package ai.strawberry.schedule
 
+import ai.strawberry.agent.SentMessage
 import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.store.AgentStore
 import android.Manifest
@@ -289,6 +290,67 @@ class ScheduledRunExecutorTest : ScheduledRunExecutorTestBase() {
         )
         assertEquals(calendar.id, chatStore.messages(thread.id).single().senderAgentId)
         assertEquals("Exam update.", chatStore.messages(thread.id).single().content)
+    }
+
+    @Test
+    fun `multiple messages are saved in order with one notification for the last`() {
+        val schedule = makeSchedule()
+        val agent = object : BackgroundAgent {
+            override suspend fun run(prompt: String): List<SentMessage> = listOf(
+                SentMessage(0L, "on it."),
+                SentMessage(0L, "TM271: 30 of 50"),
+            )
+        }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        val seen = executeAndCollect(input(schedule), executor(factory))
+
+        val messages = chatStore.messages(chatId)
+        assertEquals(listOf("on it.", "TM271: 30 of 50"), messages.map { it.content })
+        val run = store.latestRun(schedule.id)!!
+        assertEquals(RunStatus.SUCCEEDED, run.status)
+        assertEquals(2L, run.messageId)
+        assertEquals(listOf(chatId), seen)
+        val posted = notifications()
+        assertEquals(1, posted.size)
+        assertEquals("TM271: 30 of 50", posted[0].extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    }
+
+    @Test
+    fun `report run with no sent messages fails with empty answer`() {
+        val schedule = makeSchedule(mode = ScheduleMode.REPORT)
+        val agent = object : BackgroundAgent {
+            override suspend fun run(prompt: String): List<SentMessage> = emptyList()
+        }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        executeAndCollect(input(schedule), executor(factory))
+
+        val messages = chatStore.messages(chatId)
+        assertEquals(1, messages.size)
+        assertTrue(messages.single().content.contains("no answer was returned"))
+        val run = store.latestRun(schedule.id)!!
+        assertEquals(RunStatus.FAILED, run.status)
+        assertEquals(1, notifications().size)
+    }
+
+    @Test
+    fun `monitor run with no sent messages completes quietly`() {
+        val schedule = makeSchedule(mode = ScheduleMode.MONITOR)
+        val agent = object : BackgroundAgent {
+            override suspend fun run(prompt: String): List<SentMessage> = emptyList()
+        }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        val seen = executeAndCollect(input(schedule), executor(factory))
+
+        assertTrue(chatStore.messages(chatId).isEmpty())
+        assertTrue(notifications().isEmpty())
+        assertTrue(seen.isEmpty())
+        val run = store.latestRun(schedule.id)!!
+        assertEquals(RunStatus.SUCCEEDED, run.status)
+        assertNull(run.messageId)
+        assertEquals(expectedNext, store.get(schedule.id)!!.nextRunAt)
     }
 
     @Test

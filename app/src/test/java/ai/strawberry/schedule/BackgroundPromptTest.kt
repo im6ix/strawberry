@@ -42,7 +42,7 @@ class BackgroundPromptTest {
         assertTrue(prompt.contains("Scheduled task: University updates"))
         assertTrue(prompt.contains("Check the portal for new quizzes."))
         assertTrue(prompt.contains("monitor"))
-        assertTrue(prompt.contains("reply exactly NO_REPLY"))
+        assertTrue(prompt.contains("do not call send_message"))
         assertTrue(prompt.contains("Your sister's quiz is on Friday."))
         assertTrue(prompt.contains("https://uni.example"))
         assertTrue(prompt.contains("q1"))
@@ -57,7 +57,7 @@ class BackgroundPromptTest {
         val prompt = BackgroundPrompt.build(schedule(ScheduleMode.REPORT))
         assertTrue(prompt.contains("report"))
         assertTrue(prompt.contains("always send the requested update"))
-        assertFalse(prompt.contains("reply exactly NO_REPLY"))
+        assertFalse(prompt.contains("do not call send_message"))
     }
 
     @Test

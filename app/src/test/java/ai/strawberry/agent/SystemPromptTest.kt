@@ -60,9 +60,10 @@ class SystemPromptTest {
         assertTrue(text.contains("User's time zone: Europe/Berlin"))
         assertTrue(text.contains("Text like a real person on their phone in lowercase casual style"))
         assertTrue(text.contains("Never use em dashes. Use commas, periods, or parentheses instead."))
-        assertTrue(text.contains("reply exactly NO_REPLY"))
+        assertTrue(text.contains("Always send chat messages to the user with the send_message tool"))
+        assertTrue(text.contains("do not call send_message"))
         assertEquals(
-            "You've reached the tool limit. Stop browsing and give the best concise answer you can from what you already have, with source URLs.",
+            "You've reached the tool limit. Stop browsing and send the best concise answer you can from what you already have with send_message, including source URLs.",
             SystemPrompt.wrapUpNotice,
         )
     }

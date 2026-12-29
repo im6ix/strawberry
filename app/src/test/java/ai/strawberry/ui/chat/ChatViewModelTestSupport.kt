@@ -13,6 +13,7 @@ import ai.strawberry.net.ChatModel
 import ai.strawberry.net.ChatRequest
 import ai.strawberry.net.ChatResult
 import ai.strawberry.net.ModelCatalog
+import ai.strawberry.net.PendingToolCall
 import ai.strawberry.net.StreamEvent
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ApprovalStore
@@ -90,6 +91,11 @@ internal class LambdaChatModel(
         return handler(req, onEvent)
     }
 }
+
+internal fun sendMessageResult(text: String, id: String = "call_send"): ChatResult = ChatResult(
+    "",
+    listOf(PendingToolCall(0, id, "send_message", JSONObject().put("text", text).toString())),
+)
 
 internal class TestTool(
     override val name: String,

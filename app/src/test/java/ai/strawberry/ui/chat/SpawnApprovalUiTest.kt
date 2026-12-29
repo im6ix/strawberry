@@ -147,23 +147,34 @@ class SpawnApprovalUiTest {
         val thread = store.mainThread(strawberry.id)
         val spawn = spawnStep()
         val helperTask = "Check the university website now for anything important."
+        var parentSpawned = false
+        var parentReplied = false
+        var helperReplied = false
         val model = object : ChatModel {
             override suspend fun streamChat(
                 req: ChatRequest,
                 onEvent: (StreamEvent) -> Unit,
-            ): ChatResult = when {
-                req.messages.any { it.role == "tool" } -> {
-                    onEvent(StreamEvent.TextDelta("Created University in its own chat."))
-                    ChatResult("Created University in its own chat.", emptyList())
+            ): ChatResult {
+                val system = req.messages.firstOrNull { it.role == "system" }?.content.orEmpty()
+                if (system.startsWith("You are University")) {
+                    if (!helperReplied) {
+                        helperReplied = true
+                        return sendMessageResult("University checked the portal.")
+                    }
+                    return ChatResult("", emptyList())
                 }
-                req.messages.any { it.content == helperTask } -> {
-                    onEvent(StreamEvent.TextDelta("University checked the portal."))
-                    ChatResult("University checked the portal.", emptyList())
+                if (!parentSpawned) {
+                    parentSpawned = true
+                    return ChatResult(
+                        "",
+                        listOf(PendingToolCall(0, spawn.id, spawn.name, spawn.args.toString())),
+                    )
                 }
-                else -> ChatResult(
-                    "",
-                    listOf(PendingToolCall(0, spawn.id, spawn.name, spawn.args.toString())),
-                )
+                if (!parentReplied) {
+                    parentReplied = true
+                    return sendMessageResult("Created University in its own chat.")
+                }
+                return ChatResult("", emptyList())
             }
         }
         val vm = viewModel(model)

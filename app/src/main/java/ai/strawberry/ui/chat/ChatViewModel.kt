@@ -13,6 +13,7 @@ import ai.strawberry.store.Approval
 import ai.strawberry.store.ApprovalStatus
 import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
+import ai.strawberry.store.StoredMessage
 import ai.strawberry.store.ThreadKind
 import ai.strawberry.ui.common.ImageStore
 import android.os.SystemClock
@@ -647,9 +648,19 @@ class ChatViewModel(
                     if (updated.interactUrl != null) handle.interactUrl = updated.interactUrl
                     if (chatId == threadId) {
                         _state.update { current ->
+                            val liveTranscript = if (event is LoopEvent.MessageSent) {
+                                current.transcript + StoredMessage(
+                                    role = "assistant",
+                                    content = event.content,
+                                    senderAgentId = event.senderAgentId,
+                                )
+                            } else {
+                                current.transcript
+                            }
                             current.copy(
                                 feed = handle.feed,
                                 answer = handle.answer,
+                                transcript = liveTranscript,
                                 interactUrl = handle.interactUrl ?: current.interactUrl,
                                 isRunning = true,
                                 runStartedAt = handle.startedAt,

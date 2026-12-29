@@ -1,5 +1,6 @@
 package ai.strawberry.schedule
 
+import ai.strawberry.agent.SentMessage
 import ai.strawberry.notify.AppPresence
 import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.store.AgentStore
@@ -39,9 +40,9 @@ internal class RecordingAgent(
 ) : BackgroundAgent {
     val prompts = mutableListOf<String>()
     var closed = false
-    override suspend fun run(prompt: String): String {
+    override suspend fun run(prompt: String): List<SentMessage> {
         prompts += prompt
-        return action(prompt)
+        return listOf(SentMessage(0L, action(prompt)))
     }
     override fun close() {
         closed = true

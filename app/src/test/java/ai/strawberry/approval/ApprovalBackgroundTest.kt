@@ -6,6 +6,7 @@ import ai.strawberry.agent.PageCache
 import ai.strawberry.agent.RunContext
 import ai.strawberry.agent.RunInfo
 import ai.strawberry.agent.ScriptedModel
+import ai.strawberry.agent.SentMessage
 import ai.strawberry.schedule.FakeScheduleScheduler
 import ai.strawberry.schedule.RunStatus
 import ai.strawberry.schedule.ScheduleKind
@@ -149,7 +150,7 @@ class ApprovalBackgroundTest {
         backgroundResume = { _, _, _, _ ->
             started.complete(Unit)
             gate.await()
-            BackgroundResumeResult.Answer("never delivered")
+            BackgroundResumeResult.Answer(listOf(SentMessage(0L, "never delivered")))
         },
     )
 
@@ -219,7 +220,7 @@ class ApprovalBackgroundTest {
             backgroundResume = { _, _, _, _ ->
                 started.complete(Unit)
                 gate.await()
-                ai.strawberry.approval.BackgroundResumeResult.Answer("never delivered")
+                ai.strawberry.approval.BackgroundResumeResult.Answer(listOf(SentMessage(0L, "never delivered")))
             },
         )
 
