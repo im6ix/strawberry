@@ -1,5 +1,6 @@
 package ai.strawberry.schedule
 
+import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.store.AgentStore
 import android.Manifest
 import android.app.Notification
@@ -62,6 +63,42 @@ class ScheduledRunExecutorTest : ScheduledRunExecutorTestBase() {
         assertTrue(chatStore.messages(chatId).isEmpty())
         assertTrue(notifications().isEmpty())
         assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `report delivers to the schedule thread instead of the agent main chat`() {
+        val strawberryId = chatStore.strawberryAgentId()
+        val main = chatStore.mainThread(strawberryId)
+        val extra = chatStore.newThread(strawberryId)
+        val schedule = store.create(
+            chatId = extra.id,
+            title = "Study reminder",
+            prompt = "Remind me to study.",
+            kind = ScheduleKind.ONCE,
+            cron = null,
+            runAt = due(),
+            timeZone = "UTC",
+            mode = ScheduleMode.REPORT,
+            modelId = "model-a",
+            nextRunAt = due(),
+            baseline = null,
+            now = 100L,
+            agentId = strawberryId,
+            threadId = extra.id,
+        )
+        val agent = RecordingAgent { "Time to study." }
+        val factory = RecordingFactory { _, _, _ -> agent }
+
+        val seen = executeAndCollect(input(schedule), executor(factory))
+
+        val messages = chatStore.messages(extra.id)
+        assertEquals(1, messages.size)
+        assertEquals("Time to study.", messages.single().content)
+        assertTrue(chatStore.messages(main.id).isEmpty())
+        assertEquals(listOf(extra.id), seen)
+        val posted = notifications().single()
+        val saved = shadowOf(posted.contentIntent).savedIntent
+        assertEquals(extra.id, saved.getLongExtra(ScheduleNotifier.EXTRA_CHAT_ID, -1L))
     }
 
     @Test

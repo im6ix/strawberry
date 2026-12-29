@@ -162,12 +162,11 @@ class ScheduleOwnershipTest {
     }
 
     @Test
-    fun `schedule tools scope to owner agent and create targets the agent main thread`() = runBlocking {
+    fun `schedule tools scope to owner agent and create targets the current thread`() = runBlocking {
         val chatStore = ChatStore(app)
         val agents = AgentStore(app)
         val calendar = agents.create("Calendar", "Manages events.", "Track exams.")
         val university = agents.create("University", "Checks portal.", "Watch quizzes.")
-        val calendarMain = chatStore.mainThread(calendar.id)
         val calendarExtra = chatStore.newThread(calendar.id)
         val universityMain = chatStore.mainThread(university.id)
         val store = ScheduleStore(app)
@@ -178,7 +177,6 @@ class ScheduleOwnershipTest {
             hasApiKey = { true },
             clock = clock,
             defaultZone = { ZoneOffset.UTC },
-            chatStore = chatStore,
         )
         val list = ScheduleListTool(store)
         val update = ScheduleUpdateTool(store, scheduler, clock, { ZoneOffset.UTC })
@@ -209,8 +207,9 @@ class ScheduleOwnershipTest {
         val id = created.json.getLong("id")
         val saved = store.get(id)!!
         assertEquals(calendar.id, saved.agentId)
-        assertEquals(calendarMain.id, saved.threadId)
-        assertEquals(calendarMain.id, created.json.getLong("threadId"))
+        assertEquals(calendarExtra.id, saved.threadId)
+        assertEquals(calendarExtra.id, saved.chatId)
+        assertEquals(calendarExtra.id, created.json.getLong("threadId"))
         assertEquals(calendar.id, created.json.getLong("agentId"))
 
         val calendarList = list.execute(JSONObject(), ctx(calendar.id, calendarExtra.id))
@@ -239,14 +238,13 @@ class ScheduleOwnershipTest {
     }
 
     @Test
-    fun `agent schedule creation parks on schedule_manage then resumes into an owned main-thread schedule`() = runBlocking {
+    fun `agent schedule creation parks on schedule_manage then resumes into a schedule targeting the current thread`() = runBlocking {
         val chatStore = ChatStore(app)
         val agents = AgentStore(app)
         val approvals = ApprovalStore(app)
         val store = ScheduleStore(app)
         val scheduler = FakeScheduleScheduler()
         val calendar = agents.create("Calendar", "Manages events.", "Track exams.")
-        val main = chatStore.mainThread(calendar.id)
         val extra = chatStore.newThread(calendar.id)
         val model = ScriptedModel(
             ScriptedModel.Step.Tool(
@@ -274,7 +272,6 @@ class ScheduleOwnershipTest {
                         hasApiKey = { true },
                         clock = clock,
                         defaultZone = { ZoneOffset.UTC },
-                        chatStore = chatStore,
                     ),
                 )
             },
@@ -299,7 +296,54 @@ class ScheduleOwnershipTest {
         assertEquals("Scheduled.", resumed.answers.single().content)
         val saved = store.list().single()
         assertEquals(calendar.id, saved.agentId)
-        assertEquals(main.id, saved.threadId)
+        assertEquals(extra.id, saved.threadId)
         assertEquals(listOf(saved), scheduler.replaced)
+    }
+
+    @Test
+    fun `reminder created in a secondary Strawberry thread targets that thread`() = runBlocking {
+        val chatStore = ChatStore(app)
+        val agents = AgentStore(app)
+        val strawberry = agents.strawberry()
+        val main = chatStore.mainThread(strawberry.id)
+        val extra = chatStore.newThread(strawberry.id)
+        val store = ScheduleStore(app)
+        val create = ScheduleCreateTool(
+            store = store,
+            scheduler = FakeScheduleScheduler(),
+            hasApiKey = { true },
+            clock = clock,
+            defaultZone = { ZoneOffset.UTC },
+        )
+        val ctx = RunContext(
+            PageCache(),
+            {},
+            RunInfo(
+                chatId = extra.id,
+                threadId = extra.id,
+                agentId = strawberry.id,
+                agentName = "Strawberry",
+                modelId = "model-a",
+                clock = clock,
+            ),
+        )
+
+        val result = create.execute(
+            JSONObject()
+                .put("title", "Study reminder")
+                .put("prompt", "Remind me to study.")
+                .put("kind", "once")
+                .put("runAt", "2026-12-23T10:30:00Z")
+                .put("timeZone", "UTC"),
+            ctx,
+        )
+
+        assertTrue(result.json.toString(), result.ok)
+        val saved = store.get(result.json.getLong("id"))!!
+        assertEquals(strawberry.id, saved.agentId)
+        assertEquals(extra.id, saved.threadId)
+        assertEquals(extra.id, saved.chatId)
+        assertEquals(extra.id, result.json.getLong("threadId"))
+        assertTrue(chatStore.messages(main.id).isEmpty())
     }
 }

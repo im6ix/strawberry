@@ -13,7 +13,6 @@ import ai.strawberry.schedule.ScheduleMode
 import ai.strawberry.schedule.ScheduleRules
 import ai.strawberry.schedule.ScheduleScheduler
 import ai.strawberry.schedule.ScheduleStore
-import ai.strawberry.store.ChatStore
 import java.time.Clock
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
@@ -27,7 +26,6 @@ class ScheduleCreateTool(
     private val clock: Clock = Clock.systemDefaultZone(),
     private val defaultZone: () -> ZoneId = { ZoneId.systemDefault() },
     private val onScheduleCreated: () -> Unit = {},
-    private val chatStore: ChatStore? = null,
 ) : Tool {
 
     override val name = "schedule_create"
@@ -62,16 +60,9 @@ class ScheduleCreateTool(
                 return ToolResult.error("Schedules must be created from a direct chat with one owning agent.")
             }
             val now = clock.millis()
-            val chatId = ctx.info.threadId ?: ctx.info.chatId
+            val targetThreadId = ctx.info.threadId ?: ctx.info.chatId
                 ?: return ToolResult.error("schedule tools require an active chat")
             val agentId = ctx.info.agentId
-            val targetThreadId = if (agentId != null) {
-                chatStore?.mainThread(agentId)?.id
-                    ?: store.mainThreadId(agentId)
-                    ?: chatId
-            } else {
-                chatId
-            }
             val modelId = ctx.info.modelId?.takeIf { it.isNotBlank() }
                 ?: return ToolResult.error("schedule tools require an active model")
             val title = requiredText(args, "title")

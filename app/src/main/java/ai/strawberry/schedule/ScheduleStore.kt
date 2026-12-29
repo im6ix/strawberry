@@ -69,10 +69,6 @@ class ScheduleStore(context: Context) {
 
     fun get(id: Long): Schedule? = database.getSchedule(id)
 
-    /** Main direct thread for an agent; used to default agent-created schedules to its home. */
-    fun mainThreadId(agentId: Long): Long? =
-        if (agentId <= 0L) null else runCatching { chats.mainThread(agentId).id }.getOrNull()
-
     fun list(): List<Schedule> = database.listSchedules()
 
     fun update(schedule: Schedule): Schedule {

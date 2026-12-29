@@ -194,7 +194,6 @@ class AppContainer(
             clock = clock,
             defaultZone = { zone },
             onScheduleCreated = onScheduleCreated,
-            chatStore = chatStore,
         ),
         ScheduleListTool(scheduleStore),
         ScheduleUpdateTool(

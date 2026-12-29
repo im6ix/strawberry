@@ -11,17 +11,12 @@ working piece first, verify it, then fix and add what is missing.
    the next question. Never batch questions.
 2. Use the answers to narrow the design. Do not write code until the decisions
    are settled.
-3. When the design is settled, tell the owner what to write in small pieces.
-   Explain each line or block. Do not dump a whole feature unless asked.
-3a. **One block per message, every line explained.** A block is a few lines,
-   not a file. For each line say what it does and, when it uses a library call
-   or syntax the owner has not written before, what that call or syntax means
-   and why it is there. If the feature needs eight blocks, that is eight
-   messages. Never paste two blocks in one message; never paste a whole
-   function and then explain it.
-4. Do not edit project code unless the owner explicitly asks. Docs and notes
-   are fine when asked. Keep the progress list in this file updated as pieces
-   are completed.
+3. When the design is settled, implement the smallest piece yourself, then
+   explain what changed and why. Do not dump a whole feature at once.
+4. In this project the agent writes the code. After each small piece, explain
+   each changed block clearly, including what it does and any library call or
+   syntax that is new or non-obvious. Keep the progress list in this file
+   updated as pieces are completed.
 5. Prefer the smallest working design. Question unnecessary complexity.
 6. Tests come after the behavior is visible unless the owner asks for test-first.
 7. The owner may have files open in Neovim. If the agent changes a file on disk,
@@ -37,7 +32,7 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **529 tests passing**
+  `app/src/test/java/ai/strawberry`. Current baseline: **531 tests passing**
   (verified 2026-12-29).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
@@ -102,7 +97,7 @@ Status as of 2026-12-29: spec approved, implementation not started.
 Progress (update this list as each small piece lands and is verified):
 
 - [x] Design spec written and committed
-- [ ] Reminder thread targeting fix and test
+- [x] Reminder thread targeting fix and test
 - [ ] Heads-up notification channels fix and test
 - [ ] System prompt em dash removal and test
 - [ ] Encrypted vault store and tests
@@ -115,7 +110,17 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Foreground and background 2FA/challenge handoff and tests
 - [ ] Full verification pass
 
+## Done log
+
+- 2026-12-29: Reminder thread targeting fixed. `ScheduleCreateTool` now uses
+  `ctx.info.threadId ?: ctx.info.chatId` instead of redirecting agent-owned
+  schedules to the agent's main thread; removed the unused
+  `ScheduleStore.mainThreadId` helper and `chatStore` constructor argument.
+  Added tests for a secondary Strawberry thread, agent secondary thread, and
+  report delivery/deep link targeting that thread. Full suite: 531 tests
+  passing.
+
 ## Next
 
-Choose the first small slice with the owner. Implement one piece at a time,
-verify it, then update the progress list above.
+The next small slice is the heads-up notification channels fix. Then the
+system prompt em dash removal, then the vault and browser pieces one at a time.
