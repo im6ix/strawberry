@@ -19,8 +19,9 @@ working piece first, verify it, then fix and add what is missing.
    project the agent writes the code, but the owner approves each new behavior
    block before it lands. Explain the block clearly, including what it does and
    any library call or syntax that is new or non-obvious. Mechanical wiring
-   updates that just pass a new argument or update call sites do not need a
-   separate approval; apply them directly and mention them briefly.
+   updates that just pass a new argument, update call sites, or adjust test
+   setup do not need a separate approval; apply them directly and mention them
+   briefly without asking.
 5. Prefer the smallest working design. Question unnecessary complexity.
 6. Tests come after the behavior is visible unless the owner asks for test-first.
 7. The owner may have files open in Neovim. If the agent changes a file on disk,
