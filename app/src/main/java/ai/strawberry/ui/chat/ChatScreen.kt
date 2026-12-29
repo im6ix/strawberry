@@ -383,9 +383,6 @@ fun ChatScreen(
                 }
             },
             onRemoveAttachment = { attachment = null },
-            modelId = state.modelId,
-            onModel = vm::setModel,
-            showModelPicker = !state.isGroup,
             placeholder = when {
                 state.pendingNewAgent -> "Describe the agent you want…"
                 state.isGroup -> "Message the group…"

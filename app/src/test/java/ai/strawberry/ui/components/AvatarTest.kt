@@ -24,9 +24,9 @@ class AvatarTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun `resolveAvatarColor uses a valid hex and deterministic fallback otherwise`() {
-        assertEquals(Color(0xFF123456), resolveAvatarColor("#123456", "University"))
-        assertEquals(Color(0xFFABCDEF), resolveAvatarColor("#abcdef", "University"))
+    fun `resolveAvatarColor maps a hex to neutral grey and deterministic fallback otherwise`() {
+        assertEquals(Color(0xFF454545), resolveAvatarColor("#123456", "University"))
+        assertEquals(Color(0xFF8D8D8D), resolveAvatarColor("#abcdef", "University"))
         val fallback = AgentAvatars.pick("University").color
         assertEquals(resolveAvatarColor(fallback, "University"), resolveAvatarColor("not-a-color", "University"))
         assertEquals(AgentAvatars.pick("Calendar").color, AgentAvatars.pick("Calendar").color)

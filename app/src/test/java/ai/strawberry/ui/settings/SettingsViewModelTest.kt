@@ -6,6 +6,7 @@ import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.AgentStore
 import ai.strawberry.store.ChatStore
+import ai.strawberry.ui.theme.ThemeMode
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
@@ -84,6 +85,25 @@ class SettingsViewModelTest {
         assertEquals("Ada", prefs.getString("display_name", null))
         assertEquals("kimi-k3", vm.defaultModelId.value)
         assertEquals("kimi-k3", prefs.getString("default_model", null))
+    }
+
+    @Test
+    fun `theme mode defaults dark and persists`() {
+        val vm = viewModel()
+        assertEquals(ThemeMode.Dark, vm.themeMode.value)
+
+        vm.setThemeMode(ThemeMode.Light)
+
+        assertEquals(ThemeMode.Light, vm.themeMode.value)
+        assertEquals("Light", prefs.getString("theme_mode", null))
+        assertEquals(ThemeMode.Light, viewModel().themeMode.value)
+    }
+
+    @Test
+    fun `unknown stored theme mode falls back to dark`() {
+        prefs.edit().putString("theme_mode", "sepia").commit()
+
+        assertEquals(ThemeMode.Dark, viewModel().themeMode.value)
     }
 
     @Test

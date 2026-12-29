@@ -37,6 +37,7 @@ import ai.strawberry.ui.memory.MemoryViewModel
 import ai.strawberry.ui.settings.SettingsScreen
 import ai.strawberry.ui.settings.SettingsViewModel
 import ai.strawberry.ui.theme.StrawberryTheme
+import ai.strawberry.ui.theme.isDark
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -48,16 +49,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
@@ -266,7 +270,15 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            StrawberryTheme {
+            val themeMode by settingsViewModel.themeMode.collectAsState()
+            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+            StrawberryTheme(mode = themeMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,

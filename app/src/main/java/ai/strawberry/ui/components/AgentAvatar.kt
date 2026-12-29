@@ -7,7 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,14 +29,14 @@ import java.io.File
 
 private val HEX_COLOR = Regex("#[0-9A-Fa-f]{6}")
 
-/** Parses a stored hex palette color, falling back to the deterministic agent palette. */
+/** Parses a stored hex palette color, falling back to the deterministic monochrome palette. */
 internal fun resolveAvatarColor(hex: String?, seed: String): Color {
     val clean = hex?.trim().orEmpty()
     val value = if (HEX_COLOR.matches(clean)) clean else AgentAvatars.pick(seed.ifBlank { "Agent" }).color
-    return Color(android.graphics.Color.parseColor(value))
+    return Color(AgentAvatars.monochromeArgb(value))
 }
 
-/** Circular agent avatar: optional photo override, otherwise emoji on its tinted identity color. */
+/** Squircle agent avatar: optional photo override, otherwise emoji on its tinted identity color. */
 @Composable
 internal fun AgentAvatar(
     emoji: String,
@@ -54,7 +54,7 @@ internal fun AgentAvatar(
             ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
             ?.asImageBitmap()
     }
-    val shape = CircleShape
+    val shape = RoundedCornerShape(size * 0.32f)
     val accessible = if (contentDescription != null) {
         modifier
             .size(size)
@@ -114,12 +114,13 @@ internal fun GroupAvatar(
     } else {
         "Group avatar for ${title.ifBlank { "group" }}: ${memberEmojis.joinToString(" ")}"
     }
+    val shape = RoundedCornerShape(size * 0.32f)
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
+            .clip(shape)
             .background(tint.copy(alpha = 0.22f))
-            .border(1.dp, tint.copy(alpha = 0.55f), CircleShape)
+            .border(1.dp, tint.copy(alpha = 0.55f), shape)
             .semantics { contentDescription = description }
             .testTag("group-avatar"),
         contentAlignment = Alignment.Center,

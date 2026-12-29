@@ -1,7 +1,5 @@
 package ai.strawberry.ui.chat
 
-import ai.strawberry.net.ModelCatalog
-import ai.strawberry.ui.components.ModelMenu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,9 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
@@ -50,9 +46,6 @@ internal fun Composer(
     attachment: StoredAttachment?,
     onAttach: () -> Unit,
     onRemoveAttachment: () -> Unit,
-    modelId: String,
-    onModel: (String) -> Unit,
-    showModelPicker: Boolean = true,
     placeholder: String = "Ask Strawberry…",
     isRunning: Boolean,
     canSend: Boolean,
@@ -70,6 +63,7 @@ internal fun Composer(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         attachment?.let { file ->
+            val removeShape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
                     .padding(horizontal = 28.dp)
@@ -91,12 +85,12 @@ internal fun Composer(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(CircleShape)
+                        .clip(removeShape)
                         .onFocusChanged { removeFocused = it.isFocused }
                         .clickable(onClick = onRemoveAttachment)
                         .then(
                             if (removeFocused) {
-                                Modifier.border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                Modifier.border(1.dp, MaterialTheme.colorScheme.primary, removeShape)
                             } else {
                                 Modifier
                             },
@@ -148,15 +142,7 @@ internal fun Composer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AttachButton(enabled = attachment == null, onClick = onAttach)
-            Spacer(Modifier.width(10.dp))
-            if (showModelPicker) {
-                Box(Modifier.weight(1f, fill = false)) {
-                    ModelPicker(modelId = modelId, onModel = onModel)
-                }
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.weight(1f))
             SendStop(
                 isRunning = isRunning,
                 canSend = canSend,
@@ -170,7 +156,7 @@ internal fun Composer(
 @Composable
 private fun AttachButton(enabled: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val shape = CircleShape
+    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -194,60 +180,6 @@ private fun AttachButton(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ModelPicker(modelId: String, onModel: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(18.dp)
-    val label = ModelCatalog.prettify(modelId)
-
-    Box {
-        Row(
-            modifier = Modifier
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surface)
-                .onFocusChanged { focused = it.isFocused }
-                .clickable(role = Role.Button) { open = true }
-                .then(
-                    if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, shape) else Modifier,
-                )
-                .semantics { contentDescription = "Model: $label" }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.tertiary),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "⌄",
-                modifier = Modifier.clearAndSetSemantics {},
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        ModelMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            onModel = {
-                open = false
-                onModel(it)
-            },
-        )
-    }
-}
-
-@Composable
 private fun SendStop(
     isRunning: Boolean,
     canSend: Boolean,
@@ -256,7 +188,7 @@ private fun SendStop(
 ) {
     var focused by remember { mutableStateOf(false) }
     val enabled = isRunning || canSend
-    val shape = if (isRunning) RoundedCornerShape(12.dp) else RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(14.dp)
 
     Box(
         modifier = Modifier
@@ -266,7 +198,7 @@ private fun SendStop(
                 if (enabled) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    MaterialTheme.colorScheme.surfaceContainerHigh
                 },
             )
             .onFocusChanged { focused = it.isFocused }
@@ -274,7 +206,13 @@ private fun SendStop(
                 if (isRunning) onStop() else onSend()
             }
             .then(
-                if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.onPrimary, shape) else Modifier,
+                if (focused && enabled) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.onPrimary, shape)
+                } else if (focused) {
+                    Modifier.border(1.dp, MaterialTheme.colorScheme.primary, shape)
+                } else {
+                    Modifier
+                },
             )
             .semantics { contentDescription = if (isRunning) "Stop" else "Send" },
         contentAlignment = Alignment.Center,
@@ -292,7 +230,7 @@ private fun SendStop(
                 text = "↑",
                 modifier = Modifier.clearAndSetSemantics {},
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimary,
+                color = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
             )
         }
     }

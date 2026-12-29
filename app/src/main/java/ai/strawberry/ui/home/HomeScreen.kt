@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -92,7 +91,7 @@ fun HomeScreen(
     ) {
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "strawberry",
+            text = "STRAWBERRY",
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -104,10 +103,11 @@ fun HomeScreen(
         ) {
             Button(
                 onClick = onNewChat,
-                shape = CircleShape,
+                modifier = Modifier.height(44.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.onSurface,
+                    contentColor = MaterialTheme.colorScheme.background,
                 ),
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
@@ -116,8 +116,10 @@ fun HomeScreen(
             }
             OutlinedButton(
                 onClick = { showGroupDialog = true },
-                modifier = Modifier.semantics { contentDescription = "New group" },
-                shape = CircleShape,
+                modifier = Modifier
+                    .height(44.dp)
+                    .semantics { contentDescription = "New group" },
+                shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 contentPadding = PaddingValues(horizontal = 16.dp),
             ) {
@@ -267,14 +269,6 @@ private fun ChatCard(
         if (isGroup) summary.memberNames.joinToString(", ").ifBlank { "Group chat" }
         else agentName ?: "Chat"
     }
-    val identity = if (isGroup) {
-        val members = summary.memberNames.joinToString(", ")
-        if (members.isBlank()) "Group chat" else "Group · $members"
-    } else {
-        "${agentName ?: "Agent"} · ${if (summary.isMain) "Main chat" else "Direct chat"}"
-    }
-    val sources = if (summary.sourceCount == 1) "1 source" else "${summary.sourceCount} sources"
-    val statusText = if (summary.answered) "Answered" else "No answer yet"
     val memberEmojis = if (isGroup) {
         summary.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id }?.avatarEmoji }
     } else {
@@ -283,7 +277,7 @@ private fun ChatCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -327,14 +321,6 @@ private fun ChatCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = identity,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -346,26 +332,11 @@ private fun ChatCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (summary.answered) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                            ),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "$statusText · $sources · ${relativeTime(summary.updatedAt)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = relativeTime(summary.updatedAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             CircleIconButton(
                 glyph = "⋯",
@@ -389,7 +360,7 @@ private fun AccountBar(displayName: String, onClick: () -> Unit) {
                 contentDescription = "$name, Account & settings"
                 role = Role.Button
             },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {

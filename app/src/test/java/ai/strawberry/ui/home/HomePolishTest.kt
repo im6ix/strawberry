@@ -93,12 +93,8 @@ class HomePolishTest {
         }
 
         compose.onNodeWithText("Check the uni portal daily").assertIsDisplayed()
-        compose.onNodeWithText("University · Main chat").assertIsDisplayed()
-        compose.onNodeWithText("Group · University, Calendar").assertIsDisplayed()
         compose.onNodeWithContentDescription("University avatar").assertIsDisplayed()
         compose.onNodeWithContentDescription("Group avatar for Semester: 🎓 🗓️").assertIsDisplayed()
-        compose.onAllNodesWithText("Answered", substring = true).assertCountEquals(2)
-        compose.onNodeWithText("2 sources", substring = true).assertIsDisplayed()
 
         compose.onNodeWithContentDescription("Open agent: University").performClick()
         compose.onNodeWithContentDescription("Manage group: Semester").performClick()

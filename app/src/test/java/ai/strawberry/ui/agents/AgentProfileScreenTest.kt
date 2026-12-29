@@ -98,7 +98,7 @@ class AgentProfileScreenTest {
         compose.onNodeWithContentDescription("Agent instructions").performTextClearance()
         compose.onNodeWithContentDescription("Agent instructions").performTextInput("Focus on exams.")
         compose.onNodeWithContentDescription("Emoji 📚").performClick()
-        compose.onNodeWithContentDescription("Color #D95D6E").performClick()
+        compose.onNodeWithContentDescription("Color #3A3A3A").performClick()
         compose.onNodeWithContentDescription("Agent model: Default").performClick()
         compose.onNodeWithText("Model B").performClick()
         compose.onNodeWithTag("agent-profile-list").performScrollToNode(hasText("Save"))
@@ -109,7 +109,7 @@ class AgentProfileScreenTest {
         assertEquals("Plans study sessions.", updated.description)
         assertEquals("Focus on exams.", updated.instructions)
         assertEquals("📚", updated.avatarEmoji)
-        assertEquals("#D95D6E", updated.avatarColor)
+        assertEquals("#3A3A3A", updated.avatarColor)
         assertEquals("model-b", updated.modelId)
         compose.onNodeWithText("Study Planner").assertIsDisplayed()
     }

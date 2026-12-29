@@ -87,7 +87,7 @@ Return only a JSON object with exactly these string fields:
 - description: one short public sentence other agents use to decide whether to ask this agent for help
 - instructions: private job brief for the agent (what to do, where, what matters, when to report)
 - avatarEmoji: one emoji suited to the agent
-- avatarColor: a hex color like #4F8A8B
+- avatarColor: a hex grey like #5B5B5B
 Do not add commentary or markdown fences."""
 
         fun fallback(request: String): DerivedAgent {

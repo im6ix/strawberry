@@ -6,8 +6,10 @@ import ai.strawberry.settings.KeyProvider
 import ai.strawberry.settings.SecurePrefs
 import ai.strawberry.store.ChatStore
 import ai.strawberry.ui.theme.StrawberryTheme
+import ai.strawberry.ui.theme.ThemeMode
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -90,21 +92,81 @@ class SettingsScreenTest {
         prefs.edit().putString("display_name", "Six").commit()
         content(viewModel())
 
-        compose.onNodeWithText("Settings").assertIsDisplayed()
-        compose.onNodeWithText("Six").assertIsDisplayed()
-        compose.onNodeWithText("Local profile · on this device").assertIsDisplayed()
+        compose.onNodeWithText("SETTINGS").assertIsDisplayed()
+        compose.onNodeWithText("SIX").assertIsDisplayed()
+        compose.onNodeWithText("LOCAL PROFILE · ON THIS DEVICE").assertIsDisplayed()
         compose.onNodeWithText("AGENT").assertIsDisplayed()
         compose.onNodeWithText("APPEARANCE").assertIsDisplayed()
 
         compose.onNodeWithTag("settings-list").performScrollToNode(hasText("STORAGE & PRIVACY"))
         compose.onNodeWithText("STORAGE & PRIVACY").assertIsDisplayed()
-        compose.onNodeWithText("Berry & Cream").assertIsDisplayed()
         compose.onNodeWithTag("settings-list").performScrollToNode(hasText("ABOUT"))
         compose.onNodeWithText("ABOUT").assertIsDisplayed()
         compose.onNodeWithText("0.1.9").assertIsDisplayed()
 
-        compose.onNodeWithText("Open source licenses").performClick()
-        compose.onNodeWithText("SIL Open Font License", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("OPEN SOURCE LICENSES").performClick()
+        compose.onNodeWithText("SIL OPEN FONT LICENSE", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `appearance selector persists light dark and system`() {
+        val vm = viewModel()
+        content(vm)
+
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("THEME"))
+        compose.onNodeWithContentDescription("Theme Light").performClick()
+        assertEquals(ThemeMode.Light, vm.themeMode.value)
+        assertEquals("Light", prefs.getString("theme_mode", null))
+
+        compose.onNodeWithContentDescription("Theme System").performClick()
+        assertEquals(ThemeMode.System, vm.themeMode.value)
+        assertEquals("System", prefs.getString("theme_mode", null))
+
+        compose.onNodeWithContentDescription("Theme Dark").performClick()
+        assertEquals(ThemeMode.Dark, vm.themeMode.value)
+        assertEquals("Dark", prefs.getString("theme_mode", null))
+    }
+
+    @Test
+    fun `search filters settings and highlights matches`() {
+        prefs.edit().putString("display_name", "Six").commit()
+        content(viewModel())
+
+        compose.onNodeWithContentDescription("Search settings").performClick()
+        compose.onNodeWithContentDescription("Search settings").performTextInput("model")
+
+        compose.onNodeWithText("DEFAULT MODEL").assertIsDisplayed()
+        compose.onNodeWithText("AGENT").assertIsDisplayed()
+        compose.onNodeWithText("OPENCODE GO API KEY").assertDoesNotExist()
+        compose.onNodeWithText("MEMORY").assertDoesNotExist()
+        compose.onNodeWithText("LOCAL PROFILE · ON THIS DEVICE").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Search settings").performTextClearance()
+        compose.onNodeWithContentDescription("Search settings").performTextInput("zzz")
+        compose.onNodeWithText("NO SETTINGS MATCH").assertIsDisplayed()
+    }
+
+    @Test
+    fun `highlightMatches marks each case insensitive match`() {
+        val result = highlightMatches("Model default model", "model", Color(0xFFFFE58A))
+
+        assertEquals("Model default model", result.text)
+        assertEquals(listOf(0 to 5, 14 to 19), result.spanStyles.map { it.start to it.end })
+    }
+
+    @Test
+    fun `approval expiry sheet saves a choice`() {
+        val vm = viewModel()
+        content(vm)
+
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("APPROVAL EXPIRY"))
+        compose.onNodeWithText("APPROVAL EXPIRY").performClick()
+        compose.onNodeWithText("48 HOURS").performClick()
+
+        assertEquals(48L, vm.approvalTtlHours.value)
+        assertEquals(48L, prefs.getLong("approval_ttl_hours", 0L))
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("48 HOURS"))
+        compose.onNodeWithText("48 HOURS").assertIsDisplayed()
     }
 
     @Test
@@ -112,7 +174,7 @@ class SettingsScreenTest {
         secure.saveApiKey("sk-live-secret")
         content(viewModel())
 
-        compose.onNodeWithText("OpenCode Go API key").assertIsDisplayed()
+        compose.onNodeWithText("OPENCODE GO API KEY").assertIsDisplayed()
         compose.onNodeWithText("••••••••••••••••").assertIsDisplayed()
         compose.onNodeWithText("sk-live-secret").assertDoesNotExist()
 
@@ -120,7 +182,7 @@ class SettingsScreenTest {
         compose.onNodeWithContentDescription("API key").performTextInput("sk-new-key")
         compose.onNodeWithContentDescription("Show API key").performClick()
         compose.onNodeWithContentDescription("Hide API key").assertIsDisplayed()
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("SAVE").performClick()
 
         assertEquals("sk-new-key", secure.apiKey())
     }
@@ -134,20 +196,20 @@ class SettingsScreenTest {
         val vm = viewModel()
         content(vm)
 
-        compose.onNodeWithText("2 conversations · stored locally").assertIsDisplayed()
-        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
-        compose.onNodeWithText("Clear chat history").performClick()
-        compose.onNodeWithText("Clear chat history?").assertIsDisplayed()
-        compose.onNodeWithText("scheduled check", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("2 CONVERSATIONS · STORED LOCALLY").assertIsDisplayed()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("CLEAR CHAT HISTORY"))
+        compose.onNodeWithText("CLEAR CHAT HISTORY").performClick()
+        compose.onNodeWithText("CLEAR CHAT HISTORY?").assertIsDisplayed()
+        compose.onNodeWithText("SCHEDULED CHECK", substring = true).assertIsDisplayed()
         assertEquals("nothing cleared before confirmation", 2, store.summaries().size)
 
-        compose.onNodeWithText("Cancel").performClick()
-        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
-        compose.onNodeWithText("Clear chat history").performClick()
-        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithText("CANCEL").performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("CLEAR CHAT HISTORY"))
+        compose.onNodeWithText("CLEAR CHAT HISTORY").performClick()
+        compose.onNodeWithText("CLEAR").performClick()
 
         assertTrue(store.summaries().isEmpty())
-        compose.onNodeWithText("0 conversations · stored locally").assertIsDisplayed()
+        compose.onNodeWithText("0 CONVERSATIONS · STORED LOCALLY").assertIsDisplayed()
     }
 
     @Test
@@ -156,8 +218,8 @@ class SettingsScreenTest {
         content(vm)
 
         compose.onNodeWithContentDescription("Default model: DeepSeek V4.1 Flash").performClick()
-        compose.onNodeWithText("Kimi K3").assertIsDisplayed()
-        compose.onNodeWithText("Kimi K3").performClick()
+        compose.onNodeWithText("KIMI K3").assertIsDisplayed()
+        compose.onNodeWithText("KIMI K3").performClick()
 
         assertEquals("kimi-k3", vm.defaultModelId.value)
         assertEquals("kimi-k3", prefs.getString("default_model", null))
@@ -172,7 +234,7 @@ class SettingsScreenTest {
         ModelCatalog.update(listOf(ModelInfo("brand-new-model", "Brand New Model", 100_000, false)))
         compose.waitForIdle()
 
-        compose.onNodeWithText("Brand New Model").assertIsDisplayed()
+        compose.onNodeWithText("BRAND NEW MODEL").assertIsDisplayed()
     }
 
     @Test
@@ -183,10 +245,24 @@ class SettingsScreenTest {
         compose.onNodeWithContentDescription("Edit display name").performClick()
         compose.onNodeWithContentDescription("Display name").performTextClearance()
         compose.onNodeWithContentDescription("Display name").performTextInput("Ada")
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("SAVE").performClick()
 
         assertEquals("Ada", vm.displayName.value)
-        compose.onNodeWithText("Ada").assertIsDisplayed()
+        compose.onNodeWithText("ADA").assertIsDisplayed()
+    }
+
+    @Test
+    fun `display name editor rejects a blank name`() {
+        prefs.edit().putString("display_name", "Six").commit()
+        val vm = viewModel()
+        content(vm)
+
+        compose.onNodeWithContentDescription("Edit display name").performClick()
+        compose.onNodeWithContentDescription("Display name").performTextClearance()
+        compose.onNodeWithText("SAVE").performClick()
+
+        assertEquals("Six", vm.displayName.value)
+        assertEquals("Six", prefs.getString("display_name", null))
     }
 
     @Test
@@ -208,7 +284,7 @@ class SettingsScreenTest {
             }
         }
 
-        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("Clear chat history"))
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("CLEAR CHAT HISTORY"))
         compose.onNodeWithContentDescription("Memory").performClick()
 
         assertEquals(1, opened)

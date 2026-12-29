@@ -39,7 +39,7 @@ internal fun agentAvatarBitmap(agent: Agent, sizePx: Int = 128): Bitmap {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val colorHex = agent.avatarColor.trim().takeIf { HEX_COLOR.matches(it) }
         ?: AgentAvatars.pick(agent.name).color
-    paint.color = Color.parseColor(colorHex)
+    paint.color = AgentAvatars.monochromeArgb(colorHex)
     canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
     val glyph = agent.avatarEmoji.ifBlank { agent.name.trim().take(1).uppercase().ifBlank { "?" } }
     paint.color = Color.WHITE
