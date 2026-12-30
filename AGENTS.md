@@ -34,7 +34,7 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **569 tests passing**
+  `app/src/test/java/ai/strawberry`. Current baseline: **581 tests passing**
   (verified 2026-12-30).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
@@ -108,7 +108,7 @@ Progress (update this list as each small piece lands and is verified):
 - [x] Multi-message assistant replies via `send_message` and tests
 - [x] Thinking status pill, model-chosen status words, bottom-sheet run log, and tests
 - [x] Browser challenge false-positive, post-continue hang, and stuck-card bounce fixes and tests
-- [ ] Encrypted vault store and tests
+- [x] Encrypted vault store and tests
 - [ ] Vault Settings screen
 - [ ] Playwright-style browser semantic snapshot and tests
 - [ ] Browser actions (click, type, select, check/uncheck, press, scroll,
@@ -119,6 +119,26 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Full verification pass
 
 ## Done log
+
+- 2026-12-30: Encrypted vault store. `VaultStore` keeps entries as one JSON blob
+  in its own app-private `vault` prefs file: metadata plus base64 AES-GCM password
+  ciphertext (fresh IV per encryption, mirroring `SecurePrefs`), with the
+  production key under the dedicated `strawberry_vault` keystore alias wired in
+  `AppContainer`. Callers only see a metadata `VaultEntry` with no password
+  material; plaintext leaves only via `decryptPassword(id)`, which returns null on
+  tampered ciphertext. Service names are trimmed and unique/looked up ignoring
+  case and surrounding whitespace per spec; usernames, passwords, and hosts are
+  stored verbatim and hosts match by exact string equality only. Supports add,
+  edit (blank password keeps the existing ciphertext), delete, and always-allow
+  host appends. Added round-trip, tamper, plaintext-absence, duplicate, and
+  exact-host tests. Hardened after review: store methods are synchronized,
+  unparseable blobs are quarantined under `entries_corrupt` instead of being
+  silently overwritten (per-item validation skips phantom or duplicate-id
+  entries), and wrong-key decryption returns null. Seeded fuzz tests cover 200
+  random passwords (plus empty-add and 5000-char cases), 200 mutated stored
+  blobs (loading never throws and never fabricates a secret), and a 300-step
+  random operation sequence checked against a model after every step. Full
+  suite: 581 tests passing.
 
 - 2026-12-30: Browser handoff fixes from a live GitHub failure. `ChallengeDetector`
   now scans visible text (title plus body) and real captcha/turnstile widget
@@ -189,5 +209,5 @@ Progress (update this list as each small piece lands and is verified):
 
 ## Next
 
-The next small slice is the encrypted vault store and tests. Then the vault
-Settings screen and browser pieces one at a time.
+The next small slice is the Vault Settings screen. Then the browser pieces one
+at a time.

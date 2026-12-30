@@ -41,6 +41,7 @@ import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatEvents
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.MemoryStore
+import ai.strawberry.store.VaultStore
 import ai.strawberry.tools.FindOnPageTool
 import ai.strawberry.tools.InteractTool
 import ai.strawberry.tools.ScheduleCancelTool
@@ -70,6 +71,7 @@ class AppContainer(
     clock: Clock = Clock.systemDefaultZone(),
     zone: ZoneId = ZoneId.systemDefault(),
     keyProvider: KeyProvider = KeystoreKeyProvider(),
+    vaultKeyProvider: KeyProvider = KeystoreKeyProvider("strawberry_vault"),
     private val schedulerOverride: ScheduleScheduler? = null,
     private val approvalWorkSchedulerOverride: ApprovalWorkScheduler? = null,
     private val modelFactory: ((String, String) -> ChatModel)? = null,
@@ -80,6 +82,10 @@ class AppContainer(
     val prefs: SharedPreferences =
         appContext.getSharedPreferences(AppPrefs.FILE, Context.MODE_PRIVATE)
     val secure: SecurePrefs = SecurePrefs(prefs, keyProvider)
+    val vaultStore: VaultStore = VaultStore(
+        appContext.getSharedPreferences("vault", Context.MODE_PRIVATE),
+        vaultKeyProvider,
+    )
     val chatStore: ChatStore = ChatStore(appContext)
     val agentStore: AgentStore = AgentStore(appContext)
     val approvalStore: ApprovalStore = ApprovalStore(appContext)
