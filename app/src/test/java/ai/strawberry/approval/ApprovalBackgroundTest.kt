@@ -201,6 +201,81 @@ class ApprovalBackgroundTest {
 
 
     @Test
+    fun `background progress before park survives and resume does not duplicate it`() {
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "checking first"),
+                id = "msg_1",
+            ),
+        )
+        model.enqueue(
+            ScriptedModel.Step.Tool(
+                "ask_user",
+                JSONObject()
+                    .put("question", "Should I report a change?")
+                    .put("options", JSONArray().put("Yes").put("No")),
+                id = "call_1",
+            ),
+        )
+        val schedule = makeSchedule()
+        runBlocking {
+            container.scheduledRunExecutor.execute(
+                ScheduleWorkerInput(schedule.id, schedule.revision, due),
+            )
+        }
+        val approval = container.approvalStore.pendingForThread(chatId).single()
+        val parked = container.chatStore.messages(chatId)
+        assertEquals(listOf("assistant", "approval"), parked.map { it.role })
+        assertEquals("checking first", parked[0].content)
+
+        model.enqueue(ScriptedModel.Step.Answer("Portal changed."))
+        runBlocking { container.approvalManager.answerAndResume(approval.id, "Yes") }
+        val resumed = runBlocking { container.approvalManager.resumeAnswered(approval.id) }
+
+        assertTrue(resumed is ApprovalResult.Completed)
+        val messages = container.chatStore.messages(chatId)
+        assertEquals(listOf("assistant", "approval", "assistant"), messages.map { it.role })
+        assertEquals(
+            listOf("checking first", "Portal changed."),
+            messages.filter { it.role == "assistant" }.map { it.content },
+        )
+    }
+
+    @Test
+    fun `resumed background notification attributes last delegated message to its sender`() {
+        val (_, approvalId) = parkScheduleRun()
+        val delegate = container.agentStore.create("Calendar", "Manages events.", "Check exams.")
+        val answered = runBlocking { container.approvalManager.answerAndResume(approvalId, "Yes") }
+        assertTrue(answered is ApprovalResult.Enqueued)
+        val manager = ApprovalManager(
+            approvals = container.approvalStore,
+            agents = container.agentStore,
+            chatStore = container.chatStore,
+            scheduleStore = container.scheduleStore,
+            notifier = container.notifier,
+            presence = ai.strawberry.notify.AppPresence(),
+            chatEvents = ai.strawberry.store.ChatEvents(),
+            scheduler = approvalScheduler,
+            clock = clock,
+            backgroundResume = { _, _, _, _ ->
+                BackgroundResumeResult.Answer(listOf(SentMessage(delegate.id, "Delegate final.")))
+            },
+        )
+
+        val resumed = runBlocking { manager.resumeAnswered(approvalId) }
+
+        assertTrue(resumed is ApprovalResult.Completed)
+        val posted = shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+            .allNotifications.single()
+        assertEquals("Calendar", posted.extras.getString(android.app.Notification.EXTRA_TITLE))
+        assertEquals(
+            "Delegate final.",
+            posted.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
+        )
+    }
+
+    @Test
     fun `cancelling a background continuation cancels checkpoint and parked run`() {
         val (scheduleId, approvalId) = parkScheduleRun()
         val answered = container.approvalStore.answer(approvalId, "Yes", fixedInstant.toEpochMilli())

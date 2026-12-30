@@ -11,14 +11,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.provider.Settings
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -54,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -387,57 +379,6 @@ internal fun SystemNoticeRow(content: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         )
-    }
-}
-
-/**
- * Three-dot typing bubble: waves, aligns as a triangle, spins into a four-dot square, spins back.
- * Decorative only; respects the system animator scale.
- */
-@Composable
-internal fun TypingIndicator() {
-    val context = LocalContext.current
-    val animationsOn = remember(context) {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-    }
-    val progress = if (animationsOn) {
-        val transition = rememberInfiniteTransition(label = "typing-dots")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(TYPING_DOTS_CYCLE_MS, easing = LinearEasing),
-            ),
-            label = "typing-dots-progress",
-        ).value
-    } else {
-        0.05f
-    }
-    val frame = typingDotsFrame(progress)
-    val dotColor = MaterialTheme.colorScheme.primary
-
-    Surface(
-        modifier = Modifier.testTag("typing-indicator"),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Canvas(
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .size(width = 48.dp, height = 30.dp),
-        ) {
-            val unit = minOf(size.width, size.height) / 2f * 0.72f
-            val centerX = size.width / 2f
-            val centerY = size.height / 2f
-            val dotRadius = 2.8.dp.toPx()
-            frame.dots.forEach { dot ->
-                drawCircle(
-                    color = dotColor,
-                    radius = dotRadius * dot.scale,
-                    center = Offset(centerX + dot.x * unit, centerY + dot.y * unit),
-                )
-            }
-        }
     }
 }
 

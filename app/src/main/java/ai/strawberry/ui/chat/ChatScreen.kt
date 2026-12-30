@@ -90,8 +90,8 @@ internal fun needsVisionWarning(
         modelIds.any { !ModelCatalog.visionSupported(it) }
 
 /**
- * The conversation: stored transcript, typing animation while a run is active, compact stage
- * strip, activity feed, and a borderless composer. Long-pressing a prompt opens the message menu.
+ * The conversation: stored transcript, run status pill, bottom-sheet run log, and a borderless
+ * composer. Long-pressing a prompt opens the message menu.
  */
 @Composable
 fun ChatScreen(
@@ -108,12 +108,13 @@ fun ChatScreen(
     var attachment by remember { mutableStateOf<StoredAttachment?>(null) }
     var pendingDelete by remember { mutableStateOf<IndexedValue<StoredMessage>?>(null) }
     var visionPrompt by remember { mutableStateOf<String?>(null) }
+    var showRunSheet by rememberSaveable { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val context = LocalContext.current
-    val elapsed = rememberElapsedSeconds(state.isRunning, state.runStartedAt)
+    val elapsed = rememberElapsedSeconds(state.chatId, state.isRunning, state.runStartedAt)
     val listState = rememberLazyListState()
 
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = !showRunSheet, onBack = onBack)
 
     val rows = state.transcript.withIndex()
         .filter {
@@ -123,10 +124,9 @@ fun ChatScreen(
     val focusedRowIndex = state.focusedApprovalId?.let { id ->
         rows.indexOfFirst { it.value.role == "approval" && it.value.approvalId == id }
     } ?: -1
-    val showStrip = state.isRunning || state.feed.lastOrNull() == FeedItem.Aborted
-    val showTyping = state.isRunning
-    val showFeed = state.feed.isNotEmpty()
-    val endIndex = rows.size - 1 + listOf(showStrip, showTyping, showFeed).count { it }
+    val status = statusOf(state.feed, state.answer, state.isRunning)
+    val showPill = state.isRunning || state.feed.isNotEmpty()
+    val endIndex = rows.size - 1 + if (showPill) 1 else 0
     var following by remember { mutableStateOf(true) }
     var autoScrolling by remember { mutableStateOf(false) }
 
@@ -137,6 +137,7 @@ fun ChatScreen(
         attachment = null
         pendingDelete = null
         visionPrompt = null
+        showRunSheet = false
         following = true
         if (focusedRowIndex >= 0 || endIndex < 0) return@LaunchedEffect
         autoScrolling = true
@@ -245,6 +246,7 @@ fun ChatScreen(
                 attachment = null
                 pendingDelete = null
                 visionPrompt = null
+                showRunSheet = false
                 onNewChat()
             },
         )
@@ -333,41 +335,12 @@ fun ChatScreen(
                 }
             }
 
-            if (showStrip) {
+            if (showPill) {
                 item {
-                    StatusStrip(
-                        stage = stageOf(state.feed, state.answer, state.isRunning),
-                        running = state.isRunning,
-                        modifier = Modifier.padding(top = 26.dp, start = 12.dp, end = 12.dp),
-                    )
-                }
-            }
-
-            if (showTyping) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 34.dp),
-                        horizontalArrangement = Arrangement.Start,
-                    ) {
-                        TypingIndicator()
-                    }
-                }
-            }
-
-            if (showFeed) {
-                item {
-                    ActivityFeed(
-                        feed = state.feed,
-                        running = state.isRunning,
-                        elapsedSeconds = elapsed,
-                        onAssist = {
-                            vm.onAssistTapped()
-                            onAssist()
-                        },
-                        onOpenUrl = onOpenUrl,
-                        modifier = Modifier.padding(top = 26.dp, start = 12.dp, end = 12.dp),
+                    RunStatusPill(
+                        status = status,
+                        onClick = { showRunSheet = true },
+                        modifier = Modifier.padding(top = 6.dp, start = 2.dp),
                     )
                 }
             }
@@ -395,6 +368,25 @@ fun ChatScreen(
             onSend = ::requestSend,
             onStop = vm::stop,
             focusRequester = focusRequester,
+        )
+    }
+
+    if (showRunSheet) {
+        RunStatusSheet(
+            status = status,
+            feed = state.feed,
+            running = state.isRunning,
+            elapsedSeconds = elapsed,
+            onDismiss = { showRunSheet = false },
+            onAssist = {
+                showRunSheet = false
+                vm.onAssistTapped()
+                onAssist()
+            },
+            onOpenUrl = { url ->
+                showRunSheet = false
+                onOpenUrl(url)
+            },
         )
     }
 
@@ -609,16 +601,18 @@ private suspend fun LazyListState.scrollToNewestEnd() {
 }
 
 @Composable
-private fun rememberElapsedSeconds(running: Boolean, startedAt: Long): Long {
-    var elapsed by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(running, startedAt) {
+private fun rememberElapsedSeconds(
+    chatId: Long?,
+    running: Boolean,
+    startedAt: Long,
+): Long {
+    var elapsed by remember(chatId) { mutableLongStateOf(0L) }
+    LaunchedEffect(chatId, running, startedAt) {
         if (running && startedAt > 0L) {
             while (true) {
                 elapsed = ((SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)) / 1_000
                 delay(1_000)
             }
-        } else {
-            elapsed = 0L
         }
     }
     return elapsed

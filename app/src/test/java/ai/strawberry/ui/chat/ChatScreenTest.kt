@@ -125,11 +125,13 @@ class ChatScreenTest {
         var opens = 0
         content(vm, onOpenBrowser = { opens++ })
 
-        compose.onNodeWithText("Interacting").assertIsDisplayed()
-        compose.onNodeWithContentDescription("shop.example").assertDoesNotExist()
-
         compose.onNodeWithContentDescription("Open browser").performClick()
         assertEquals(1, opens)
+
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Interacting").assertIsDisplayed()
+        compose.onNodeWithContentDescription("shop.example").assertDoesNotExist()
     }
 
     @Test
@@ -146,7 +148,10 @@ class ChatScreenTest {
         var opened: String? = null
         content(vm, onOpenUrl = { opened = it })
 
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
         compose.onNodeWithContentDescription("Open page in browser").performClick()
+        compose.waitForIdle()
 
         assertEquals("https://a.example/reviews", opened)
     }
@@ -176,20 +181,25 @@ class ChatScreenTest {
 
     @Test
     @Config(qualifiers = "w400dp-h830dp")
-    fun `running shows stage label pulsing dot and six segments`() {
+    fun `running shows the model chosen status pill without old stage strip`() {
         val tool = TestTool("web_search") { _, _ -> awaitCancellation() }
         val vm = viewModel(
             model = ScriptedModel(
-                ScriptedModel.Step.Tool("web_search", JSONObject().put("query", "keyboards"), id = "call_1"),
+                ScriptedModel.Step.Tool(
+                    "web_search",
+                    JSONObject().put("query", "keyboards").put("status", "searching"),
+                    id = "call_1",
+                ),
             ),
             toolFactory = { _, _ -> listOf(tool) },
         )
         vm.send("find keyboards")
         content(vm)
 
-        compose.onNodeWithText("Searching the web").assertIsDisplayed()
-        compose.onNodeWithTag("stage-dot").assertIsDisplayed()
-        compose.onAllNodesWithTag("stage-segment").assertCountEquals(6)
+        compose.onNodeWithTag("run-status-pill").assertIsDisplayed()
+        compose.onNodeWithText("Searching").assertIsDisplayed()
+        compose.onNodeWithTag("stage-strip").assertDoesNotExist()
+        compose.onNodeWithTag("typing-indicator").assertDoesNotExist()
         compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
     }
 
@@ -221,16 +231,21 @@ class ChatScreenTest {
         vm.send("find keyboards")
         content(vm)
 
+        compose.onNodeWithText("Thought").assertIsDisplayed()
         compose.onNodeWithText("Working").assertDoesNotExist()
         compose.onNodeWithTag("feed-timer").assertDoesNotExist()
+        compose.onNodeWithText("Searched the web").assertDoesNotExist()
+
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("sheet-status").assertTextContains("Thought")
         compose.onNodeWithText("Searched the web").assertIsDisplayed()
         compose.onNodeWithText("5 hits").assertIsDisplayed()
         compose.onNodeWithText("2 hits").assertDoesNotExist()
         compose.onNodeWithText("Opened pages").assertIsDisplayed()
-        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("HTTP 403", substring = true))
-        compose.onNodeWithText("HTTP 403", substring = true).assertIsDisplayed()
-        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Finished"))
-        compose.onNodeWithText("Finished").assertIsDisplayed()
+        compose.onNodeWithText("HTTP 403", substring = true).assertExists()
+        compose.onNodeWithText("Finished").assertExists()
     }
 
     @Test
@@ -246,8 +261,10 @@ class ChatScreenTest {
         vm.send("find keyboards")
         content(vm)
 
-        compose.onNodeWithText("Working").assertIsDisplayed()
-        compose.onNodeWithTag("feed-timer").assertIsDisplayed()
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("sheet-timer").assertIsDisplayed()
+        compose.onNodeWithTag("sheet-status").assertTextContains("Thinking")
     }
 
     @Test
@@ -360,7 +377,7 @@ class ChatScreenTest {
     }
 
     @Test
-    fun `running hides streamed text and shows typing animation without description`() {
+    fun `running hides streamed text and shows finalizing pill`() {
         val model = LambdaChatModel { _, onEvent ->
             onEvent(StreamEvent.TextDelta("Draft answer"))
             awaitCancellation()
@@ -370,23 +387,10 @@ class ChatScreenTest {
         content(vm)
 
         compose.onNodeWithText("Draft answer").assertDoesNotExist()
-        compose.onNodeWithTag("typing-indicator").assertIsDisplayed()
-        val config = compose.onNodeWithTag("typing-indicator").fetchSemanticsNode().config
-        assertNull(
-            "typing animation has no accessible description",
-            config.getOrNull(SemanticsProperties.ContentDescription),
-        )
+        compose.onNodeWithTag("run-status-pill").assertIsDisplayed()
+        compose.onNodeWithText("Finalizing").assertIsDisplayed()
+        compose.onNodeWithTag("typing-indicator").assertDoesNotExist()
     }
-
-
-    @Test
-    fun `stage segments fill one stage behind the label`() {
-        assertEquals(SegmentFill(completed = 0, current = 0), stageFill(0))
-        assertEquals(SegmentFill(completed = 1, current = 1), stageFill(2))
-        assertEquals(SegmentFill(completed = 2, current = 2), stageFill(3))
-        assertEquals(SegmentFill(completed = 4, current = 4), stageFill(5))
-    }
-
 
     @Test
     fun `stuck card taps assist`() {
@@ -404,11 +408,49 @@ class ChatScreenTest {
         vm.send("open the page")
         content(vm, onAssist = { opened++ })
 
-        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Tap to help"))
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Tap to help").performClick()
+        compose.waitForIdle()
 
         assertEquals(1, assist.tapped)
         assertEquals(1, opened)
+    }
+
+    @Test
+    fun `resolved stuck row no longer taps assist`() {
+        val url = "https://cf.example"
+        val assist = FakeAssist()
+        var openedAssist = 0
+        val openedUrls = mutableListOf<String>()
+        val tool = TestTool("browse_probe") { _, ctx ->
+            ctx.emit(ActivityEvent.Stuck(url))
+            ctx.emit(ActivityEvent.Resumed(url))
+            ToolResult(true, JSONObject())
+        }
+        val vm = viewModel(
+            assist = assist,
+            model = ScriptedModel(
+                ScriptedModel.Step.Tool("browse_probe", JSONObject(), id = "call_1"),
+                ScriptedModel.Step.Answer("done"),
+            ),
+            toolFactory = { _, _ -> listOf(tool) },
+        )
+        vm.send("open the page")
+        content(vm, onAssist = { openedAssist++ }, onOpenUrl = { openedUrls += it })
+
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Page needed you").assertIsDisplayed()
+        compose.onNodeWithText("Tap to help").assertDoesNotExist()
+
+        compose.onNodeWithText("Page needed you").performClick()
+        compose.waitForIdle()
+
+        assertEquals(0, assist.tapped)
+        assertEquals(0, openedAssist)
+        assertEquals(listOf(url), openedUrls)
     }
 
     @Test

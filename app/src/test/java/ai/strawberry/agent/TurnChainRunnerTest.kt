@@ -511,15 +511,56 @@ class TurnChainRunnerTest {
     }
 
     @Test
-    fun `plain final assistant text is ignored when send_message is not used`() = runBlocking {
+    fun `plain final assistant text is forwarded through send_message`() = runBlocking {
         val agent = agents.create("Alpha", "Helps.", "Job.")
         val thread = store.createMainThread(agent.id)
+        val model = ScriptedModel(ScriptedModel.Step.Answer("plain answer"))
+        val sent = mutableListOf<Pair<Long, String>>()
+        val deltas = mutableListOf<String>()
+        val result = runner(model).run(thread.id, "hi") { event ->
+            when (event) {
+                is LoopEvent.MessageSent -> sent += event.senderAgentId to event.content
+                is LoopEvent.AnswerDelta -> deltas += event.text
+                else -> Unit
+            }
+        }
+
+        assertEquals(listOf("plain answer"), deltas)
+        assertEquals(listOf(agent.id to "plain answer"), sent)
+        assertEquals(listOf("plain answer"), result.messages.map { it.content })
+        assertEquals("plain answer", result.answers.single().content)
+        val stored = store.messages(thread.id)
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+        assertEquals("plain answer", stored[1].content)
+    }
+
+    @Test
+    fun `plain delegated final text is forwarded through send_message`() = runBlocking {
+        val lead = agents.create("Lead", "Coordinates work.", "Delegate to Calendar.")
+        val calendar = agents.create("Calendar", "Manages events.", "Check exams.")
+        val thread = store.createMainThread(lead.id)
         val plain = object : ChatModel {
             override suspend fun streamChat(
                 req: ChatRequest,
                 onEvent: (StreamEvent) -> Unit,
-            ): ChatResult = ChatResult("plain answer", emptyList())
+            ): ChatResult = when {
+                req.messages.last().role == "tool" -> ChatResult("Calendar says exams are Friday.", emptyList())
+                req.messages.first().content.contains("You are Calendar") ->
+                    ChatResult("Exams are Friday.", emptyList())
+                else -> ChatResult(
+                    "",
+                    listOf(
+                        ai.strawberry.net.PendingToolCall(
+                            0,
+                            "call_delegate",
+                            "delegate",
+                            JSONObject().put("agent", "Calendar").put("task", "Check exam dates").toString(),
+                        ),
+                    ),
+                )
+            }
         }
+
         val result = TurnChainRunner(
             store = store,
             agents = agents,
@@ -527,11 +568,62 @@ class TurnChainRunnerTest {
             defaultModel = { "model-a" },
             clock = clock,
             zone = ZoneOffset.UTC,
-        ).run(thread.id, "hi")
+        ).run(thread.id, "when are exams?")
 
-        assertTrue(result.messages.isEmpty())
-        assertEquals("", result.answers.single().content)
-        assertEquals(listOf("user"), store.messages(thread.id).map { it.role })
+        assertEquals("Calendar says exams are Friday.", result.answers.single().content)
+        val assistant = store.messages(thread.id).filter { it.role == "assistant" }
+        assertEquals(
+            listOf(
+                lead.id to "@Calendar Check exam dates",
+                calendar.id to "Exams are Friday.",
+                lead.id to "Calendar says exams are Friday.",
+            ),
+            assistant.map { it.senderAgentId to it.content },
+        )
+    }
+
+    @Test
+    fun `send_message schema stays in the request under a tight context window`() = runBlocking {
+        ModelCatalog.update(listOf(ModelInfo("tiny", "Tiny", 1_000, vision = false)))
+        try {
+            val agent = agents.create("Alpha", "Helps.", "Job.")
+            val thread = store.createMainThread(agent.id)
+            val optional = (1..8).map { index ->
+                object : Tool {
+                    override val name = "optional_$index"
+                    override fun schema(): JSONObject = JSONObject()
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            JSONObject()
+                                .put("name", name)
+                                .put("description", "x".repeat(200))
+                                .put("parameters", JSONObject().put("type", "object")),
+                        )
+                    override suspend fun execute(args: JSONObject, ctx: RunContext): ToolResult =
+                        ToolResult(true, JSONObject())
+                }
+            }
+            val model = ScriptedModel(ScriptedModel.Step.Answer("ok"))
+
+            TurnChainRunner(
+                store = store,
+                agents = agents,
+                client = model,
+                defaultModel = { "tiny" },
+                toolFactory = { _, _, _ -> optional },
+                clock = clock,
+                zone = ZoneOffset.UTC,
+            ).run(thread.id, "hi")
+
+            val tools = model.requests.single().tools
+            val names = (0 until tools.length())
+                .map { tools.getJSONObject(it).getJSONObject("function").getString("name") }
+            assertEquals("send_message", names.first())
+            assertTrue(names.any { it.startsWith("optional_") })
+        } finally {
+            ModelCatalog.clear()
+        }
     }
 
     @Test

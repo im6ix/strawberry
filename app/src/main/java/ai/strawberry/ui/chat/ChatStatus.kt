@@ -1,20 +1,16 @@
 package ai.strawberry.ui.chat
 
+import ai.strawberry.agent.RunStatus
 import ai.strawberry.ui.common.hostOf
-import android.provider.Settings
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,107 +22,51 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-/** Six ordered stages; segments before the current one read completed. */
-internal data class Stage(val label: String, val index: Int)
-
-internal data class SegmentFill(val completed: Int, val current: Int)
-
-/** The current segment trails the stage by one: Thinking lights the first, Reading sources the third. */
-internal fun stageFill(stageIndex: Int): SegmentFill {
-    val current = (stageIndex - 1).coerceIn(0, 5)
-    return SegmentFill(completed = current, current = current)
+internal fun statusOf(feed: List<FeedItem>, answer: String, running: Boolean): String {
+    if (running) {
+        if (answer.isNotEmpty()) return RunStatus.FINALIZING
+        val active = activeTool(feed)
+        if (active != null) {
+            return RunStatus.normalize(active.args.optString("status")) ?: RunStatus.THINKING
+        }
+        return RunStatus.THINKING
+    }
+    when {
+        feed.lastOrNull() == FeedItem.Aborted -> return "stopped"
+        feed.lastOrNull() is FeedItem.Failed -> return "failed"
+    }
+    val active = activeTool(feed)
+    if (active != null) {
+        return RunStatus.normalize(active.args.optString("status"))
+            ?: RunStatus.THINKING
+    }
+    return RunStatus.THOUGHT
 }
 
-internal fun stageOf(feed: List<FeedItem>, answer: String, running: Boolean): Stage {
-    if (!running) return Stage("Stopped", 0)
-    if (answer.isNotEmpty()) return Stage("Preparing answer", 5)
+private fun activeTool(feed: List<FeedItem>): FeedItem.ToolStarted? {
     val lastStart = feed.indexOfLast { it is FeedItem.ToolStarted }
-    if (lastStart >= 0) {
-        val started = feed[lastStart] as FeedItem.ToolStarted
-        val finished = feed.drop(lastStart + 1).any { it is FeedItem.ToolFinished && it.name == started.name }
-        if (!finished) {
-            return when (started.name) {
-                "web_search" -> Stage("Searching the web", 1)
-                "visit" -> Stage("Opening pages", 2)
-                "find_on_page" -> Stage("Reading sources", 3)
-                else -> Stage("Thinking", 0)
-            }
-        }
-        if (started.name == "visit") return Stage("Comparing findings", 4)
+    if (lastStart < 0) return null
+    val started = feed[lastStart] as FeedItem.ToolStarted
+    val finished = feed.drop(lastStart + 1).any {
+        it is FeedItem.ToolFinished && it.name == started.name
     }
-    return Stage("Thinking", 0)
+    return started.takeUnless { finished }
 }
 
-@Composable
-internal fun StatusStrip(stage: Stage, running: Boolean, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val animationsOn = remember(context) {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-    }
-    val pulse = if (running && animationsOn) {
-        val transition = rememberInfiniteTransition(label = "stage-pulse")
-        transition.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.35f,
-            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-            label = "stage-alpha",
-        ).value
-    } else {
-        1f
-    }
-
-    Column(modifier.fillMaxWidth().testTag("stage-strip")) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .testTag("stage-dot")
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = pulse)),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = stage.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        val fill = stageFill(stage.index)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            repeat(6) { index ->
-                val color = when {
-                    !running -> MaterialTheme.colorScheme.outlineVariant
-                    index < fill.completed -> MaterialTheme.colorScheme.tertiary
-                    index == fill.current -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.outlineVariant
-                }
-                Box(
-                    Modifier
-                        .width(28.dp)
-                        .height(3.dp)
-                        .testTag("stage-segment")
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(color),
-                )
-            }
-        }
-    }
-}
+internal fun statusLabel(status: String): String =
+    status.replaceFirstChar { it.uppercase() }
 
 private enum class RowKind { Done, Current, Problem }
 
@@ -163,8 +103,21 @@ private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
     feed.filterIsInstance<FeedItem.Interacting>().forEach {
         rows += FeedRow("Interacting", "${hostOf(it.url)} · ${it.action}", openUrl = it.url)
     }
-    feed.filterIsInstance<FeedItem.Stuck>().forEach {
-        rows += FeedRow("Page needs you", "Tap to help", RowKind.Problem, assistUrl = it.url)
+    feed.forEachIndexed { index, item ->
+        if (item is FeedItem.Stuck) {
+            val resolved = feed.drop(index + 1).any {
+                (it is FeedItem.Resumed && it.url == item.url) ||
+                    (it is FeedItem.VisitFailed && it.url == item.url)
+            }
+            val pending = running && !resolved
+            rows += FeedRow(
+                label = if (pending) "Page needs you" else "Page needed you",
+                detail = if (pending) "Tap to help" else hostOf(item.url),
+                kind = RowKind.Problem,
+                assistUrl = item.url.takeIf { pending },
+                openUrl = item.url.takeIf { !pending },
+            )
+        }
     }
     feed.filterIsInstance<FeedItem.Resumed>().forEach {
         rows += FeedRow("Resumed", hostOf(it.url))
@@ -186,51 +139,36 @@ private fun feedRows(feed: List<FeedItem>, running: Boolean): List<FeedRow> {
 }
 
 @Composable
-internal fun ActivityFeed(
+internal fun RunStatusSteps(
     feed: List<FeedItem>,
     running: Boolean,
-    elapsedSeconds: Long,
     onAssist: () -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = feedRows(feed, running)
-
     Column(modifier.fillMaxWidth()) {
-        if (running) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Working",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = formatElapsed(elapsedSeconds),
-                    modifier = Modifier.testTag("feed-timer"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        Column {
-            rows.forEach { row ->
-                if (row.assistUrl != null) {
-                    StuckCard(row, onAssist)
-                } else {
-                    FeedRowView(row, onOpenUrl)
-                }
+        rows.forEachIndexed { index, row ->
+            val last = index == rows.lastIndex
+            if (row.assistUrl != null) {
+                StuckCard(row, last, onAssist)
+            } else {
+                FeedRowView(row, last, onOpenUrl)
             }
         }
     }
 }
 
 @Composable
-private fun FeedRowView(row: FeedRow, onOpenUrl: (String) -> Unit) {
+private fun FeedRowView(
+    row: FeedRow,
+    isLast: Boolean,
+    onOpenUrl: (String) -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .then(
                 if (row.openUrl != null) {
                     Modifier
@@ -241,74 +179,90 @@ private fun FeedRowView(row: FeedRow, onOpenUrl: (String) -> Unit) {
                     Modifier
                 },
             ),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
-        FeedDot(row.kind)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = row.label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = if (row.kind == RowKind.Current) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        row.detail?.let {
-            Spacer(Modifier.width(12.dp))
+        FeedDot(row.kind, isLast)
+        Spacer(Modifier.width(12.dp))
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(bottom = if (isLast) 0.dp else 22.dp),
+        ) {
             Text(
-                text = it,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                text = row.label,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (row.kind == RowKind.Current) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (row.kind == RowKind.Done) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            row.detail?.let {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun FeedDot(kind: RowKind) {
-    val color = when (kind) {
+private fun FeedDot(kind: RowKind, isLast: Boolean) {
+    val dotColor = when (kind) {
         RowKind.Done -> MaterialTheme.colorScheme.tertiary
         RowKind.Current, RowKind.Problem -> MaterialTheme.colorScheme.primary
     }
     val lineColor = MaterialTheme.colorScheme.outlineVariant
+    val current = kind == RowKind.Current
     Box(
         modifier = Modifier
-            .width(16.dp)
-            .height(30.dp)
+            .width(22.dp)
+            .fillMaxHeight()
             .drawBehind {
-                drawLine(
-                    color = lineColor,
-                    start = Offset(4.dp.toPx(), 0f),
-                    end = Offset(4.dp.toPx(), size.height),
-                    strokeWidth = 1.dp.toPx(),
-                )
+                if (!isLast) {
+                    val x = size.width / 2f
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(x, 15.dp.toPx()),
+                        end = Offset(x, size.height),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
             },
-        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(color),
+                .align(Alignment.TopCenter)
+                .padding(top = if (current) 2.dp else 6.dp)
+                .size(if (current) 16.dp else 8.dp)
+                .clip(if (current) RoundedCornerShape(5.dp) else CircleShape)
+                .background(dotColor),
         )
     }
 }
 
 @Composable
-private fun StuckCard(row: FeedRow, onAssist: () -> Unit) {
-    Row(Modifier.fillMaxWidth()) {
-        FeedDot(row.kind)
-        Spacer(Modifier.width(10.dp))
+private fun StuckCard(row: FeedRow, isLast: Boolean, onAssist: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.Top,
+    ) {
+        FeedDot(row.kind, isLast)
+        Spacer(Modifier.width(12.dp))
         Surface(
             onClick = onAssist,
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
+                .padding(bottom = if (isLast) 0.dp else 22.dp)
                 .semantics { contentDescription = "Page needs you. Tap to help" },
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -332,5 +286,5 @@ private fun StuckCard(row: FeedRow, onAssist: () -> Unit) {
 }
 
 
-private fun formatElapsed(seconds: Long): String =
+internal fun formatElapsed(seconds: Long): String =
     String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)

@@ -169,7 +169,7 @@ class AgentLoop(
                 state.lastText = result.content
 
                 // A truncated or empty stream is a valid (possibly empty) answer, never a crash.
-                if (result.toolCalls.isEmpty()) return done(result.content, ctx, emit)
+                if (result.toolCalls.isEmpty()) return finish(result.content, ctx, emit)
 
                 state.prompt.inRun += ChatMessage(
                     "assistant",
@@ -197,7 +197,7 @@ class AgentLoop(
                 }
             } else {
                 if (state.executed >= maxToolCalls) {
-                    return done(forcedAnswer(state.lastText), ctx, emit)
+                    return finish(forcedAnswer(state.lastText), ctx, emit)
                 }
                 state.executed++
                 try {
@@ -219,7 +219,7 @@ class AgentLoop(
                 state.prompt.inRun += ChatMessage("user", SystemPrompt.wrapUpNotice)
             }
             if (state.executed >= maxToolCalls) {
-                return done(forcedAnswer(state.lastText), ctx, emit)
+                return finish(forcedAnswer(state.lastText), ctx, emit)
             }
         }
     }
@@ -444,6 +444,28 @@ class AgentLoop(
     }
 
     private fun forcedAnswer(lastText: String): String = lastText.ifBlank { CAP_ANSWER }
+
+    /**
+     * Routes a plain assistant reply through the real send_message tool so it is saved,
+     * streamed, and collected like any other assistant message.
+     */
+    private suspend fun finish(
+        answer: String,
+        ctx: RunContext,
+        emit: (LoopEvent) -> Unit,
+    ): String {
+        if (answer.isNotBlank() && registry.get(SendMessageTool.NAME) != null) {
+            val call = PendingToolCall(
+                index = 0,
+                id = "send_message_auto",
+                name = SendMessageTool.NAME,
+                args = JSONObject().put("text", answer).toString(),
+            )
+            dispatch(call, ctx, emit, preApproved = false)
+            return done("", ctx, emit)
+        }
+        return done(answer, ctx, emit)
+    }
 
     private fun done(answer: String, ctx: RunContext, emit: (LoopEvent) -> Unit): String {
         emit(LoopEvent.Done(ctx.cache.size))

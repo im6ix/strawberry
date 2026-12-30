@@ -159,7 +159,8 @@ class AppFlowTest {
         assertEquals("the pending assist request is still there", request, state.assistRequest)
         compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
 
-        compose.onNodeWithTag("chat-list").performScrollToNode(hasText("Tap to help"))
+        compose.onNodeWithTag("run-status-pill").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Tap to help").performClick()
         compose.onNodeWithText("Help needed").assertIsDisplayed()
         compose.onNodeWithText("cf.example").assertIsDisplayed()

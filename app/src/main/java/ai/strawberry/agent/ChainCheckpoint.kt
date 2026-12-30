@@ -223,7 +223,8 @@ object ChainCheckpointCodec {
             put(
                 JSONObject()
                     .put("agentId", message.agentId)
-                    .put("content", message.content),
+                    .put("content", message.content)
+                    .putNullableLong("messageId", message.messageId),
             )
         }
     }
@@ -233,7 +234,13 @@ object ChainCheckpointCodec {
         return buildList {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
-                add(SentMessage(item.optLong("agentId"), item.optString("content")))
+                add(
+                    SentMessage(
+                        agentId = item.optLong("agentId"),
+                        content = item.optString("content"),
+                        messageId = item.nullableLong("messageId"),
+                    ),
+                )
             }
         }
     }

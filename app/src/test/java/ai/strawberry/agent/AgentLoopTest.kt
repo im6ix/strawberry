@@ -17,6 +17,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,6 +228,54 @@ class AgentLoopTest {
         assertEquals("", answer)
         assertEquals(1, client.requests.size)
         assertEquals(0, events.filterIsInstance<LoopEvent.Done>().single().visitedPages)
+    }
+
+    @Test
+    fun `plain final text is forwarded through send_message with stale schemas`() = runSuspending {
+        val delivered = mutableListOf<String>()
+        val sendTool = SendMessageTool { text ->
+            delivered += text
+            ToolResult(true, JSONObject().put("sent", true))
+        }
+        val client = FakeClient { _, _ -> ChatResult("plain final", emptyList()) }
+        val events = mutableListOf<LoopEvent>()
+        val loop = AgentLoop(
+            client = client,
+            registry = ToolRegistry(listOf(sendTool)),
+            systemPrompt = prompt,
+            providedToolSchemas = JSONArray(),
+        )
+
+        val answer = loop.run("test-model", ChatMessage("user", "hi"), emptyList()) { events += it }
+
+        assertEquals("", answer)
+        assertEquals(listOf("plain final"), delivered)
+        assertEquals("send_message", events.filterIsInstance<LoopEvent.ToolStarted>().single().name)
+        assertEquals(1, events.filterIsInstance<LoopEvent.Done>().size)
+    }
+
+    @Test
+    fun `tool limit fallback is forwarded through send_message`() = runSuspending {
+        val delivered = mutableListOf<String>()
+        val sendTool = SendMessageTool { text ->
+            delivered += text
+            ToolResult(true, JSONObject().put("sent", true))
+        }
+        val tool = FakeTool("visit") { _, _ -> ToolResult(true, JSONObject()) }
+        val client = FakeClient { _, _ ->
+            ChatResult("partial answer", listOf(call("call_1", "visit")))
+        }
+        val loop = AgentLoop(
+            client = client,
+            registry = ToolRegistry(listOf(tool, sendTool)),
+            maxToolCalls = 1,
+            systemPrompt = prompt,
+        )
+
+        val answer = loop.run("test-model", ChatMessage("user", "hi"), emptyList()) { }
+
+        assertEquals("", answer)
+        assertEquals(listOf("partial answer"), delivered)
     }
 
     @Test

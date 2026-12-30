@@ -68,7 +68,7 @@ class ScheduledRunExecutor(
         try {
             agent = agentFactory.create(schedule, run, schedule.baseline)
             val messages = agent.run(BackgroundPrompt.build(schedule))
-                .map { SentMessage(it.agentId, it.content.trim()) }
+                .map { it.copy(content = it.content.trim()) }
                 .filter { it.content.isNotEmpty() }
             return when {
                 schedule.mode == ScheduleMode.MONITOR && messages.isEmpty() -> AgentOutcome.NoReply
@@ -125,9 +125,15 @@ class ScheduledRunExecutor(
         val defaultSender = schedule.agentId.takeIf { it > 0L }
             ?: chatStore.threadOwnerAgentId(schedule.threadId)
             ?: runCatching { chatStore.strawberryAgentId() }.getOrNull()
-        val savedIds = mutableListOf<Long>()
+        val deliveredIds = mutableListOf<Long>()
+        val newlySavedIds = mutableListOf<Long>()
         var saveFailed = false
         for (message in messages) {
+            val existing = message.messageId
+            if (existing != null) {
+                deliveredIds += existing
+                continue
+            }
             val sender = message.agentId.takeIf { it > 0L } ?: defaultSender
             val id = runCatching {
                 chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", message.content)
@@ -136,16 +142,22 @@ class ScheduledRunExecutor(
                 saveFailed = true
                 break
             }
-            savedIds += id
+            deliveredIds += id
+            newlySavedIds += id
         }
         if (saveFailed) {
-            savedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
-            savedIds.clear()
+            newlySavedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
+            deliveredIds.removeAll(newlySavedIds.toSet())
         }
-        val messageId = savedIds.lastOrNull()
+        val messageId = deliveredIds.lastOrNull()
         val lastText = messages.lastOrNull()?.content.orEmpty()
-        val finalStatus = if (messageId == null) RunStatus.FAILED else status
-        val finalError = if (messageId == null) error ?: "chat message could not be saved" else error
+        val lastSender = messages.lastOrNull()?.agentId?.takeIf { it > 0L } ?: defaultSender
+        val finalStatus = if (saveFailed || messageId == null) RunStatus.FAILED else status
+        val finalError = when {
+            saveFailed -> "chat message could not be saved"
+            messageId == null -> error ?: "chat message could not be saved"
+            else -> error
+        }
 
         val completion = runCatching {
             scheduleStore.finishRunAndAdvance(
@@ -160,7 +172,7 @@ class ScheduledRunExecutor(
         }.getOrNull()
 
         if (completion == null) {
-            savedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
+            deliveredIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
             runCatching {
                 scheduleStore.finishRunIfRunning(run.id, RunStatus.CANCELLED, now = clock.millis())
             }
@@ -169,7 +181,7 @@ class ScheduledRunExecutor(
         if (messageId != null) {
             runCatching { chatEvents.notifyChanged(schedule.threadId) }
             runCatching {
-                notifier.notify(schedule.threadId, defaultSender, schedule.title, lastText, messageId.toInt())
+                notifier.notify(schedule.threadId, lastSender, schedule.title, lastText, messageId.toInt())
             }
         }
         enqueueNextSafely(completion)

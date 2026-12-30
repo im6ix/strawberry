@@ -263,6 +263,28 @@ class ScheduledRunMonitorTest {
     }
 
     @Test
+    fun `report run keeps progress bubbles saved before later failure`() {
+        saveKey()
+        val schedule = makeSchedule(ScheduleMode.REPORT)
+        val model = ScriptedModel(
+            ScriptedModel.Step.Tool(
+                "send_message",
+                JSONObject().put("text", "checking first"),
+                id = "m1",
+            ),
+            ScriptedModel.Step.Fail(java.io.IOException("offline")),
+        )
+
+        run(ScheduleWorkerInput(schedule.id, schedule.revision, due), model)
+
+        val messages = chatStore.messages(chatId)
+        assertEquals(2, messages.size)
+        assertEquals("checking first", messages[0].content)
+        assertTrue(messages[1].content.contains("I couldn't run \"University updates\""))
+        assertEquals(RunStatus.FAILED, store.latestRun(schedule.id)!!.status)
+    }
+
+    @Test
     fun `report run saves every answer including NO_REPLY`() {
         saveKey()
         val schedule = makeSchedule(ScheduleMode.REPORT)

@@ -34,8 +34,8 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **556 tests passing**
-  (verified 2026-12-29).
+  `app/src/test/java/ai/strawberry`. Current baseline: **569 tests passing**
+  (verified 2026-12-30).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
   for schedules. Do not hit the real network or model in tests.
@@ -106,6 +106,8 @@ Progress (update this list as each small piece lands and is verified):
 - [x] Heads-up notification channels fix and test (including agent name and avatar)
 - [x] System prompt distilled voice, no em dashes or markdown, and tests
 - [x] Multi-message assistant replies via `send_message` and tests
+- [x] Thinking status pill, model-chosen status words, bottom-sheet run log, and tests
+- [x] Browser challenge false-positive, post-continue hang, and stuck-card bounce fixes and tests
 - [ ] Encrypted vault store and tests
 - [ ] Vault Settings screen
 - [ ] Playwright-style browser semantic snapshot and tests
@@ -117,6 +119,46 @@ Progress (update this list as each small piece lands and is verified):
 - [ ] Full verification pass
 
 ## Done log
+
+- 2026-12-30: Browser handoff fixes from a live GitHub failure. `ChallengeDetector`
+  now scans visible text (title plus body) and real captcha/turnstile widget
+  elements instead of raw HTML, so words buried in script JSON (GitHub's
+  `octocaptcha` feature flags) no longer read as a challenge on readable pages.
+  `FetchEngine` reloads hidden after assist instead of visible, so a page still
+  blocked after Continue fails fast back to the model ("skip this page and
+  continue") instead of polling a visible challenge page forever. The run-log
+  "Page needs you" row is tappable only while that URL is genuinely pending (run
+  still going, no Resumed/VisitFailed after it); resolved rows render as plain
+  history that opens the page. Added detector, fetch, and sheet tests. Full
+  suite: 569 tests passing.
+
+- 2026-12-30: Thinking status pill and bottom-sheet run log. Replaced the
+  six-segment stage strip, typing dots, and inline activity feed with a tappable
+  16dp-corner pill that shows the live status and stays after the run. Tapping it
+  opens a Material3 bottom sheet with the live status, timer, and reused activity
+  rows in timeline styling. Tool schemas expose an optional `status` enum (21
+  words); active tool status resets to Thinking when the tool finishes,
+  streaming answer text shows Finalizing, and finished runs show Thought (or
+  Stopped/Failed). Added status and schema tests and updated ChatScreen/AppFlow
+  tests. Full suite: 565 tests passing.
+
+- 2026-12-29: Plain assistant replies are now forwarded through `send_message`
+  automatically, including forced tool-limit fallbacks and resumed checkpoints
+  with stale schemas. `SendMessageTool` is pinned first in the tool list so tight
+  context fitting never evicts it while keeping optional tools. `ScriptedModel.Step.Answer`
+  now returns plain text again; multi-bubble tests script `send_message` explicitly.
+  Added tests for foreground, delegated, stale-schema resume, tool-limit fallback,
+  and tight-budget schema retention. Full suite: 560 tests passing.
+
+- 2026-12-29: Background `send_message` bubbles now persist immediately like
+  foreground, so progress survives later failures, cancellations, turn limits,
+  and parking. `SentMessage` carries its saved id through checkpoints and
+  background delivery so retries/resumes do not duplicate bubbles; monitor
+  `NO_REPLY` stays quiet. Full suite: 562 tests passing.
+
+- 2026-12-29: Background notifications now use the last message's resolved sender
+  (for delegated replies too) in both scheduled completion and resumed-park delivery.
+  Full suite: 564 tests passing.
 
 - 2026-12-29: Multi-message assistant replies implemented via the always-available
   `send_message` tool. Each call stores one assistant bubble immediately and emits

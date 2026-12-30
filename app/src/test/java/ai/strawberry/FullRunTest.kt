@@ -155,7 +155,11 @@ class FullRunTest {
         val firstBody = JSONObject(first.body.readUtf8())
         assertEquals("sess-full", first.getHeader("x-opencode-session"))
         assertEquals("find strawberry season", firstBody.getJSONArray("messages").getJSONObject(1).getString("content"))
-        assertEquals("visit", firstBody.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("name"))
+        assertEquals("send_message", firstBody.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("name"))
+        val toolNames = (0 until firstBody.getJSONArray("tools").length()).map { index ->
+            firstBody.getJSONArray("tools").getJSONObject(index).getJSONObject("function").getString("name")
+        }
+        assertTrue("visit" in toolNames)
 
         val second = server.takeRequest()
         val secondMessages = JSONObject(second.body.readUtf8()).getJSONArray("messages")

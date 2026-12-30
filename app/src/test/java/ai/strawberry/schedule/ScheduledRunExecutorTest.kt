@@ -317,6 +317,28 @@ class ScheduledRunExecutorTest : ScheduledRunExecutorTestBase() {
     }
 
     @Test
+    fun `notification attributes last delegated message to its sender`() {
+        val agents = AgentStore(app)
+        val delegate = agents.create("Calendar", "Manages events.", "Check exams.")
+        val schedule = makeSchedule()
+        val agent = object : BackgroundAgent {
+            override suspend fun run(prompt: String): List<SentMessage> = listOf(
+                SentMessage(0L, "Owner progress."),
+                SentMessage(delegate.id, "Delegate final."),
+            )
+        }
+
+        executeAndCollect(input(schedule), executor(RecordingFactory { _, _, _ -> agent }))
+
+        val posted = notifications().single()
+        assertEquals("Calendar", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(
+            "Delegate final.",
+            posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+        )
+    }
+
+    @Test
     fun `report run with no sent messages fails with empty answer`() {
         val schedule = makeSchedule(mode = ScheduleMode.REPORT)
         val agent = object : BackgroundAgent {

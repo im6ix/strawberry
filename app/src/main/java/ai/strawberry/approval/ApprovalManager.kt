@@ -584,7 +584,7 @@ class ApprovalManager(
             return ApprovalResult.Dropped(approval, "schedule changed")
         }
         val cleaned = messages
-            .map { SentMessage(it.agentId, it.content.trim()) }
+            .map { it.copy(content = it.content.trim()) }
             .filter { it.content.isNotEmpty() }
         if (schedule.mode == ScheduleMode.MONITOR &&
             (cleaned.isEmpty() || cleaned.all { it.content.equals("NO_REPLY", ignoreCase = true) })
@@ -608,9 +608,15 @@ class ApprovalManager(
         val defaultSender = schedule.agentId.takeIf { it > 0L }
             ?: chatStore.threadOwnerAgentId(schedule.threadId)
             ?: approval.requestingAgentId
-        val savedIds = mutableListOf<Long>()
+        val deliveredIds = mutableListOf<Long>()
+        val newlySavedIds = mutableListOf<Long>()
         var saveFailed = false
         for (message in cleaned) {
+            val existing = message.messageId
+            if (existing != null) {
+                deliveredIds += existing
+                continue
+            }
             val sender = message.agentId.takeIf { it > 0L } ?: defaultSender
             val id = runCatching {
                 chatStore.saveAgentMessage(schedule.threadId, sender, "assistant", message.content)
@@ -619,10 +625,14 @@ class ApprovalManager(
                 saveFailed = true
                 break
             }
-            savedIds += id
+            deliveredIds += id
+            newlySavedIds += id
         }
-        if (saveFailed || savedIds.isEmpty()) {
-            savedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
+        if (saveFailed) {
+            newlySavedIds.forEach { id -> runCatching { chatStore.deleteMessage(id) } }
+            deliveredIds.removeAll(newlySavedIds.toSet())
+        }
+        if (saveFailed || deliveredIds.isEmpty()) {
             scheduleStore?.finishParkedRun(
                 runId = background.scheduleRunId,
                 status = RunStatus.FAILED,
@@ -632,8 +642,9 @@ class ApprovalManager(
             approvals.markCheckpoint(approval.id, CheckpointStatus.CANCELLED)
             return ApprovalResult.Failed(approval, "chat message could not be saved")
         }
-        val messageId = savedIds.last()
+        val messageId = deliveredIds.last()
         val lastText = cleaned.last().content
+        val lastSender = cleaned.last().agentId.takeIf { it > 0L } ?: defaultSender
         scheduleStore?.finishParkedRun(
             runId = background.scheduleRunId,
             status = RunStatus.SUCCEEDED,
@@ -643,7 +654,7 @@ class ApprovalManager(
         approvals.markCheckpoint(approval.id, CheckpointStatus.RESUMED)
         runCatching { chatEvents.notifyChanged(schedule.threadId) }
         runCatching {
-            notifier.notify(schedule.threadId, defaultSender, schedule.title, lastText, messageId.toInt())
+            notifier.notify(schedule.threadId, lastSender, schedule.title, lastText, messageId.toInt())
         }
         return ApprovalResult.Completed(approval, lastText)
     }

@@ -540,30 +540,35 @@ class TurnChainRunner(
         frameMessages: MutableList<SentMessage>,
         runMessages: MutableList<SentMessage>,
     ): List<Tool> {
-        val tools = toolFactory(agent, thread, cache).toMutableList()
-        if (tools.none { it.name == SendMessageTool.NAME }) {
-            tools += SendMessageTool { text ->
-                if (background == null) {
+        val registered = toolFactory(agent, thread, cache).toMutableList()
+        val sendIndex = registered.indexOfFirst { it.name == SendMessageTool.NAME }
+        val sendMessage = if (sendIndex >= 0) {
+            registered.removeAt(sendIndex)
+        } else {
+            SendMessageTool { text ->
+                val quietMonitorReply = background?.mode.equals("monitor", ignoreCase = true) &&
+                    text.equals("NO_REPLY", ignoreCase = true)
+                if (quietMonitorReply) {
+                    ToolResult(true, JSONObject().put("sent", true))
+                } else {
                     val saved = runCatching {
                         store.saveAgentMessage(thread.id, agent.id, "assistant", text)
                     }.getOrNull()
                     if (saved == null) {
                         ToolResult.error("message could not be saved")
                     } else {
-                        val message = SentMessage(agent.id, text)
+                        val message = SentMessage(agent.id, text, messageId = saved)
                         frameMessages += message
                         runMessages += message
                         emit(LoopEvent.MessageSent(agent.id, text))
                         ToolResult(true, JSONObject().put("sent", true))
                     }
-                } else {
-                    val message = SentMessage(agent.id, text)
-                    frameMessages += message
-                    runMessages += message
-                    ToolResult(true, JSONObject().put("sent", true))
                 }
             }
         }
+        // send_message is the only way to reply, so keep it first: schema fitting trims the tail.
+        val tools = mutableListOf<Tool>(sendMessage)
+        tools += registered
         if (tools.none { it.name == DELEGATE_TOOL }) tools += DelegateTool()
         if (tools.none { it.name == RecallTools.SEARCH }) tools += RecallTools.all(store, agents)
         if (tools.none { it.name == RememberTool.NAME }) tools += RememberTool(memoryStore, clock)
