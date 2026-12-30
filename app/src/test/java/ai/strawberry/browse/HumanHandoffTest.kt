@@ -69,7 +69,7 @@ class HumanHandoffTest {
     private fun runHandoff(initialHtml: String, blockedReason: String, clearedTitle: String) = runBlocking {
         val engine = ScriptedWeb(RuntimeEnvironment.getApplication())
         val cleared = ExtractedPage("", url, clearedTitle, "the real page after human verification", emptyList())
-        // 1 hidden WebView probe, 2 coordinator's visible human load, 3 post-assist reload.
+        // 1 hidden WebView probe, 2 coordinator's visible human load, 3 hidden post-assist reload.
         engine.enqueue(
             WebViewResult.Blocked(blockedReason),
             WebViewResult.Extracted(cleared),
@@ -92,7 +92,7 @@ class HumanHandoffTest {
         assertEquals(listOf(ActivityEvent.Stuck(url), ActivityEvent.Resumed(url)), events)
         assertEquals(
             "hidden probe then visible human handoff(s)",
-            listOf(url to false, url to true, url to true),
+            listOf(url to false, url to true, url to false),
             engine.loads,
         )
     }

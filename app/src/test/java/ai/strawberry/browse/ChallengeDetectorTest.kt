@@ -115,6 +115,35 @@ class ChallengeDetectorTest {
         assertEquals(Ok, verdict)
     }
 
+    @Test
+    fun `captcha word buried in script json on a readable page is ok`() {
+        val html = """
+            <html><head><title>Some Repo</title>
+            <script type="application/json" id="client-env">
+              {"featureFlags":["octocaptcha_origin_optimization","swp_forms_disable_octocaptcha"]}
+            </script></head>
+            <body><article><h1>Some Repo</h1>
+            <p>Readme text that anyone can read without solving anything at all.</p>
+            </article></body></html>
+        """.trimIndent()
+
+        assertEquals(Ok, detector.inspect(html, 200))
+    }
+
+    @Test
+    fun `captcha widget without visible wording is a challenge`() {
+        val html = """
+            <html><body>
+            <div class="g-recaptcha" data-sitekey="test-site-key"></div>
+            <p>Continue</p>
+            </body></html>
+        """.trimIndent()
+
+        val verdict = detector.inspect(html, 200)
+
+        assertTrue("expected Challenge, was $verdict", verdict is Challenge)
+    }
+
     private companion object {
         val MARKERS = listOf(
             "cf-chl",

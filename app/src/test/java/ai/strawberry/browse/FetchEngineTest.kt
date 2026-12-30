@@ -125,7 +125,7 @@ class FetchEngineTest {
         val outcome = fetch(engine(fast, web, assist = assist), events = events)
 
         assertEquals("Members only", (outcome as PageOutcome.Extracted).page.title)
-        assertEquals(listOf(url to false, url to true), web.loads)
+        assertEquals(listOf(url to false, url to false), web.loads)
         assertEquals(listOf(url), assist.requests)
         assertEquals(listOf(ActivityEvent.Stuck(url), ActivityEvent.Resumed(url)), events)
     }
@@ -146,7 +146,7 @@ class FetchEngineTest {
     }
 
     @Test
-    fun `webview blocked asks assist then reloads visible`() {
+    fun `webview blocked asks assist then reloads hidden`() {
         val fast = FakeFast { FastFetchResult.Html(challengeHtml, 200) }
         val reloaded = ExtractedPage("", url, "Cleared", "cleared text", emptyList())
         val web = FakeWeb(WebViewResult.Blocked("captcha"), WebViewResult.Extracted(reloaded))
@@ -156,9 +156,27 @@ class FetchEngineTest {
         val outcome = fetch(engine(fast, web, assist = assist), events = events)
 
         assertEquals("Cleared", (outcome as PageOutcome.Extracted).page.title)
-        assertEquals(listOf(url to false, url to true), web.loads)
+        assertEquals(listOf(url to false, url to false), web.loads)
         assertEquals(listOf(url), assist.requests)
         assertEquals(listOf(ActivityEvent.Stuck(url), ActivityEvent.Resumed(url)), events)
+    }
+
+    @Test
+    fun `still blocked after assist fails the page instead of waiting`() {
+        val fast = FakeFast { FastFetchResult.Html(challengeHtml, 200) }
+        val web = FakeWeb(WebViewResult.Blocked("captcha"), WebViewResult.Blocked("captcha"))
+        val assist = FakeAssist(grant = true)
+        val events = mutableListOf<ActivityEvent>()
+
+        val outcome = fetch(engine(fast, web, assist = assist), events = events)
+
+        assertTrue("expected Failed, was $outcome", outcome is PageOutcome.Failed)
+        assertEquals("captcha", (outcome as PageOutcome.Failed).reason)
+        assertEquals(listOf(url to false, url to false), web.loads)
+        assertEquals(
+            listOf(ActivityEvent.Stuck(url), ActivityEvent.VisitFailed(url, "captcha")),
+            events,
+        )
     }
 
     @Test

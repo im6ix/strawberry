@@ -13,12 +13,21 @@ class ChallengeDetector {
     fun inspect(html: String, status: Int): ChallengeVerdict {
         if (status == 403 || status == 503) return ChallengeVerdict.Challenge("HTTP $status")
 
-        val lowerHtml = html.lowercase()
-        MARKERS.firstOrNull { lowerHtml.contains(it.lowercase()) }?.let {
+        val doc = Jsoup.parse(html)
+        // Visible text only: title plus body text. Jsoup text() skips script/style
+        // data, so words buried in script JSON (e.g. GitHub "octocaptcha" feature
+        // flags) no longer read as a challenge blocking an otherwise normal page.
+        val visible = (doc.title() + " " + doc.body().text()).lowercase()
+        MARKERS.firstOrNull { visible.contains(it.lowercase()) }?.let {
             return ChallengeVerdict.Challenge(it)
         }
 
-        val doc = Jsoup.parse(html)
+        // A rendered captcha/turnstile widget with no explanatory text is still a challenge.
+        val widget = doc.select(
+            ".g-recaptcha, .cf-turnstile, [id*=cf-chl], iframe[src*=recaptcha], iframe[src*=turnstile]",
+        )
+        if (widget.isNotEmpty()) return ChallengeVerdict.Challenge("captcha widget")
+
         if (looksLikeLogin(doc)) return ChallengeVerdict.Challenge("login required")
 
         val scriptCount = doc.select("script").size

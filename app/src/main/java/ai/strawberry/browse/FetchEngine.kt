@@ -67,7 +67,9 @@ class FetchEngine(
         onActivity(ActivityEvent.Stuck(url))
         if (!assist.request(url)) return fail(url, blockReason, onActivity)
 
-        return when (val loaded = web.load(url, visible = true)) {
+        // Hidden reload: the human already finished, so a still-blocked page must fail fast
+        // back to the model instead of polling a visible challenge page forever.
+        return when (val loaded = web.load(url, visible = false)) {
             is WebViewResult.Extracted -> {
                 onActivity(ActivityEvent.Resumed(url))
                 PageOutcome.Extracted(cache.put(loaded.page))
