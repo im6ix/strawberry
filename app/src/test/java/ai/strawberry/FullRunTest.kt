@@ -6,6 +6,7 @@ import ai.strawberry.browse.ChallengeDetector
 import ai.strawberry.browse.FastFetchResult
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
+import ai.strawberry.browse.BrowserResult
 import ai.strawberry.browse.WebViewEngine
 import ai.strawberry.browse.WebViewResult
 import ai.strawberry.net.GoApiClient
@@ -62,8 +63,14 @@ class FullRunTest {
 
     private val unusedWeb = object : WebViewEngine {
         override suspend fun load(url: String, visible: Boolean): WebViewResult = error("unexpected webview load")
-        override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
-            error("unexpected webview interact")
+        override suspend fun browserAction(
+            url: String,
+            action: String,
+            ref: String?,
+            text: String?,
+            option: String?,
+            visible: Boolean,
+        ): BrowserResult = error("unexpected webview browserAction")
     }
 
     private class NoAssist : AssistSession {

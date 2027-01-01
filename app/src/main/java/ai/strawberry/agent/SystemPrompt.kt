@@ -141,7 +141,7 @@ Browsing
 - Search once to get seed URLs, then follow links you discover instead of repeating the same search.
 - When a page fails, skip it and continue with another source.
 - Use find_on_page to search text you've already visited rather than loading the page again.
-- If content loads lazily or needs a click, use interact with the page_id. Use it sparingly and only for the page you are actually reading.
+- When you need to inspect controls, click, type, select dropdowns, check boxes, press keys, scroll, or navigate (back, forward, refresh), use the browser tool with the page_id. Take a snapshot first to get element refs like e1, then act on those refs. Never claim an action succeeded until the tool confirms it.
 - Finish by sending a direct answer with send_message, not a list of everything you read.
 
 Scheduled checks

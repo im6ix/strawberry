@@ -34,8 +34,8 @@ working piece first, verify it, then fix and add what is missing.
   - Unit tests: `./gradlew testDebugUnitTest --console=plain`
   - Build debug APK: `./gradlew assembleDebug`
 - Unit tests use JUnit 4, Robolectric, and Compose UI testing. They live under
-  `app/src/test/java/ai/strawberry`. Current baseline: **581 tests passing**
-  (verified 2026-12-30).
+  `app/src/test/java/ai/strawberry`. Current baseline: **589 tests passing**
+  (verified 2027-01-02).
 - Test helpers and fakes: `ScriptedModel` for agent loops, `FakeEngine` for
   browser tools, `FakeKeyProvider` for `SecurePrefs`, `FakeScheduleScheduler`
   for schedules. Do not hit the real network or model in tests.
@@ -110,15 +110,29 @@ Progress (update this list as each small piece lands and is verified):
 - [x] Browser challenge false-positive, post-continue hang, and stuck-card bounce fixes and tests
 - [x] Encrypted vault store and tests
 - [ ] Vault Settings screen
-- [ ] Playwright-style browser semantic snapshot and tests
-- [ ] Browser actions (click, type, select, check/uncheck, press, scroll,
+- [x] Playwright-style browser semantic snapshot and tests
+- [x] Browser actions (click, type, select, check/uncheck, press, scroll,
       back/forward/refresh) and tests
-- [ ] Browser tool wiring and prompt guidance
+- [x] Browser tool wiring and prompt guidance
 - [ ] `list_logins` and `sign_in` with exact-host approval and tests
 - [ ] Foreground and background 2FA/challenge handoff and tests
 - [ ] Full verification pass
 
 ## Done log
+
+- 2027-01-02: Playwright-style browser semantic snapshot, actions, and `browser`
+  tool wiring. Added `SnapshotJs` (ES5 DOM walker emitting roles, accessible
+  names, states, `[ref=eN]` map, open shadow roots, same-origin iframes,
+  unsupported canvas/cross-origin iframe markers, never exposing password
+  values, capped at `PageTextExtractor.MAX_TEXT_CHARS`), `BrowserActionJs`
+  (`click`, `type` with native value setter + `input`/`change` events, `select`,
+  `check`/`uncheck`, `press` with Enter form submit, `scroll_up`/`scroll_down`/
+  `scroll_to_bottom`, stale-ref errors), and `AndroidWebViewEngine.browserAction`
+  (adding `back`/`forward`/`refresh`, bounded settle wait, `saveFormData = false`,
+  `setSupportMultipleWindows(false)`). Replaced `InteractTool` with `BrowserTool`
+  in foreground (`visible = true`) and background (`visible = false`) runners and
+  updated `SystemPrompt.kt`. Added Rhino tests (`SnapshotJsTest`,
+  `BrowserActionJsTest`) and `BrowserToolTest`. Full suite: 589 tests passing.
 
 - 2026-12-30: Encrypted vault store. `VaultStore` keeps entries as one JSON blob
   in its own app-private `vault` prefs file: metadata plus base64 AES-GCM password
@@ -209,5 +223,5 @@ Progress (update this list as each small piece lands and is verified):
 
 ## Next
 
-The next small slice is the Vault Settings screen. Then the browser pieces one
-at a time.
+The next small slice is Vault Settings screen, then `list_logins` + `sign_in`
+with exact-host approval, then foreground/background 2FA handoff.

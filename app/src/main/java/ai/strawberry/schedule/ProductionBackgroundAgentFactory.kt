@@ -27,7 +27,7 @@ import ai.strawberry.store.ApprovalStore
 import ai.strawberry.store.ChatStore
 import ai.strawberry.store.MemoryStore
 import ai.strawberry.tools.FindOnPageTool
-import ai.strawberry.tools.InteractTool
+import ai.strawberry.tools.BrowserTool
 import ai.strawberry.tools.ScheduleRecordObservationTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
@@ -260,7 +260,7 @@ class ProductionBackgroundAgentFactory(
             add(WebSearchTool(searcher))
             add(VisitTool(fetch))
             add(FindOnPageTool())
-            add(InteractTool(engine))
+            add(BrowserTool(engine, visible = false))
             add(ScheduleRecordObservationTool(scheduleStore, clock))
             addAll(calendarTools(resolvedCalendarGateway, clock, zone))
         }

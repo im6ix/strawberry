@@ -9,6 +9,7 @@ import ai.strawberry.browse.ExtractedPage
 import ai.strawberry.browse.FastFetchResult
 import ai.strawberry.browse.FastFetcher
 import ai.strawberry.browse.FetchEngine
+import ai.strawberry.browse.BrowserResult
 import ai.strawberry.browse.WebViewEngine
 import ai.strawberry.browse.WebViewResult
 import ai.strawberry.runSuspending
@@ -83,8 +84,14 @@ class ToolsTest {
 
         override suspend fun load(url: String, visible: Boolean): WebViewResult = queue.removeAt(0)
 
-        override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
-            error("not used")
+        override suspend fun browserAction(
+            url: String,
+            action: String,
+            ref: String?,
+            text: String?,
+            option: String?,
+            visible: Boolean,
+        ): BrowserResult = error("not used")
     }
 
     private class FakeAssist : AssistGateway {

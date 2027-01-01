@@ -79,77 +79,108 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
     }
 
     /**
-     * InteractTool support: make sure [url] is loaded in the shared WebView, apply the action,
-     * let lazy loaders fire, and re-extract the page. The tab is already opening for the human,
-     * and the shared cookie jar carries any login into later fetches.
+     * BrowserTool support: ensure [url] is loaded in the shared WebView, run [action] from
+     * [BrowserActionJs], wait for navigation/DOM settle, and return a fresh semantic snapshot.
      */
-    override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
+    override suspend fun browserAction(
+        url: String,
+        action: String,
+        ref: String?,
+        text: String?,
+        option: String?,
+        visible: Boolean,
+    ): BrowserResult =
         withContext(Dispatchers.Main) {
             mutex.withLock {
                 try {
-                    interactLocked(url, action, selector)
+                    browserActionLocked(url, action, ref, text, option, visible)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    WebViewResult.Error(e.message ?: "interact failure")
+                    BrowserResult.Error(e.message ?: "browser action failure")
                 }
             }
         }
 
-    private suspend fun interactLocked(url: String, action: String, selector: String?): WebViewResult {
+    private suspend fun browserActionLocked(
+        url: String,
+        action: String,
+        ref: String?,
+        text: String?,
+        option: String?,
+        visible: Boolean,
+    ): BrowserResult {
         val view = obtainWebView()
-        // The browser tab is opening for the human before this call, so never hide it while loading.
-        view.visibility = View.VISIBLE
-        if (view.url != url) {
-            // A challenge here reports Blocked at once (the tab is already opening for the human).
-            when (val loaded = loadLocked(url, visible = false, keepVisible = true)) {
+        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        val isNavAction = action == BrowserActionJs.ACTION_BACK ||
+            action == BrowserActionJs.ACTION_FORWARD ||
+            action == BrowserActionJs.ACTION_REFRESH
+
+        if (view.url != url && (!isNavAction || view.url.isNullOrBlank())) {
+            when (val loaded = loadLocked(url, visible = false, keepVisible = visible)) {
                 is WebViewResult.Extracted -> Unit
-                is WebViewResult.Blocked -> return loaded
-                is WebViewResult.Error -> return loaded
+                is WebViewResult.Blocked -> return BrowserResult.Blocked(loaded.reason)
+                is WebViewResult.Error -> return BrowserResult.Error(loaded.reason)
             }
         }
 
+        val mutatesPage = action != BrowserActionJs.ACTION_SNAPSHOT
         when (action) {
-            "scroll_down" -> evaluateString(
-                view,
-                "window.scrollBy(0, Math.round(window.innerHeight * 0.9))",
-            )
-            "scroll_to_bottom" -> evaluateString(
-                view,
-                "window.scrollTo(0, (document.body ? document.body.scrollHeight : 0))",
-            )
-            "click" -> {
-                val sel = selector?.trim().takeUnless { it.isNullOrEmpty() }
-                    ?: return WebViewResult.Error("missing selector for click")
-                val outcome = evaluateString(
-                    view,
-                    "(function(){var el=document.querySelector(${org.json.JSONObject.quote(sel)});" +
-                        "if(!el)return \"MISSING\";el.click();return \"OK\"})()",
-                )
-                if (outcome == "MISSING") return WebViewResult.Error("no element matches the selector")
-                if (outcome == null) return WebViewResult.Error("invalid selector")
+            BrowserActionJs.ACTION_SNAPSHOT -> Unit
+            BrowserActionJs.ACTION_BACK -> {
+                if (!view.canGoBack()) return BrowserResult.Error("no previous page in history")
+                view.goBack()
             }
-            else -> return WebViewResult.Error("unknown action: $action")
+            BrowserActionJs.ACTION_FORWARD -> {
+                if (!view.canGoForward()) return BrowserResult.Error("no next page in history")
+                view.goForward()
+            }
+            BrowserActionJs.ACTION_REFRESH -> view.reload()
+            else -> {
+                val raw = withTimeoutOrNull(BRIDGE_TIMEOUT_MS) {
+                    evaluateString(view, BrowserActionJs.script(action, ref, text, option))
+                }
+                when (val outcome = BrowserActionJs.parseOutcome(raw)) {
+                    ActionOutcome.Ok -> Unit
+                    is ActionOutcome.Error -> return BrowserResult.Error(outcome.reason)
+                }
+            }
         }
 
-        // Lazy loaders need a beat after the action before their content exists.
-        delay(SETTLE_MS * 2)
+        if (mutatesPage) {
+            waitForSettle(view)
+        }
 
         val html = withTimeoutOrNull(LOAD_TIMEOUT_MS) { evaluateString(view, HTML_SNIPPET) }
-            ?: return WebViewResult.Error("extraction failed")
+            ?: return BrowserResult.Error("snapshot extraction failed")
         val verdict = withContext(Dispatchers.Default) {
             detector.inspect(html.take(MAX_INSPECT_CHARS), mainFrameStatus)
         }
         return when (verdict) {
             is ChallengeVerdict.Ok -> {
-                val json = runBridge(view) ?: return WebViewResult.Error("extraction failed")
-                // A click can navigate; index the page under the URL the WebView actually landed on.
-                runCatching { ExtractionJs.pageFrom(json, view.url ?: url) }
-                    .map { WebViewResult.Extracted(it) }
-                    .getOrElse { WebViewResult.Error("extraction failed") }
+                val snapRaw = withTimeoutOrNull(BRIDGE_TIMEOUT_MS) {
+                    evaluateString(view, SnapshotJs.SNIPPET)
+                } ?: return BrowserResult.Error("snapshot extraction failed")
+                val actualUrl = view.url ?: url
+                val snapshot = runCatching { SnapshotJs.parse(snapRaw, actualUrl) }
+                    .getOrElse { return BrowserResult.Error("snapshot parse failed") }
+                val page = runBridge(view)
+                    ?.let { json -> runCatching { ExtractionJs.pageFrom(json, actualUrl) }.getOrNull() }
+                    ?: ExtractedPage("", snapshot.url, snapshot.title, snapshot.snapshot, emptyList())
+                BrowserResult.Snapshot(snapshot, page)
             }
-            is ChallengeVerdict.Challenge -> WebViewResult.Blocked(verdict.reason)
-            ChallengeVerdict.EmptyShell -> WebViewResult.Error("page not readable after the action")
+            is ChallengeVerdict.Challenge -> BrowserResult.Blocked(verdict.reason)
+            ChallengeVerdict.EmptyShell -> BrowserResult.Error("page not readable after the action")
+        }
+    }
+
+    private suspend fun waitForSettle(view: WebView) {
+        delay(ACTION_SETTLE_MS)
+        val deadline = SystemClock.uptimeMillis() + SETTLE_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            val ready = evaluateString(view, "document.readyState") == "complete"
+            if (view.progress >= 100 && ready) break
+            delay(SETTLE_POLL_MS)
         }
     }
 
@@ -245,11 +276,14 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
         }
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun obtainWebView(): WebView {
         current?.let { return it }
         val view = WebView(appContext).also { web ->
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
+            web.settings.saveFormData = false
+            web.settings.setSupportMultipleWindows(false)
             web.addJavascriptInterface(Bridge(), ExtractionJs.BRIDGE_NAME)
             web.webViewClient = pageClient()
         }
@@ -290,6 +324,9 @@ open class AndroidWebViewEngine(context: Context) : WebViewEngine {
         const val LOAD_TIMEOUT_MS = 20_000L
         const val SETTLE_MS = 1_500L
         const val POLL_MS = 500L
+        private const val ACTION_SETTLE_MS = 600L
+        private const val SETTLE_TIMEOUT_MS = 5_000L
+        private const val SETTLE_POLL_MS = 200L
         private const val BRIDGE_TIMEOUT_MS = 5_000L
         private const val MAX_INSPECT_CHARS = 2_000_000
         private const val HTML_SNIPPET =

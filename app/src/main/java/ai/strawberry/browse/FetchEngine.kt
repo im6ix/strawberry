@@ -10,15 +10,28 @@ sealed class WebViewResult {
     data class Error(val reason: String) : WebViewResult()
 }
 
+sealed class BrowserResult {
+    data class Snapshot(val snapshot: BrowserSnapshot, val page: ExtractedPage) : BrowserResult()
+    data class Blocked(val reason: String) : BrowserResult()
+    data class Error(val reason: String) : BrowserResult()
+}
+
 interface WebViewEngine {
     suspend fun load(url: String, visible: Boolean): WebViewResult
 
     /**
-     * Drives the shared WebView on a page: navigates to [url] if it is not the current page,
-     * applies a small action vocabulary ([action] is one of the InteractTool actions), waits for
-     * lazy content, and re-extracts the page. Implementations without an engine return an Error.
+     * Drives the shared WebView on a page: loads [url] if needed, runs [action] from
+     * [BrowserActionJs], waits for navigation/DOM settle, and returns a fresh semantic snapshot
+     * plus extracted page text.
      */
-    suspend fun interact(url: String, action: String, selector: String?): WebViewResult
+    suspend fun browserAction(
+        url: String,
+        action: String,
+        ref: String? = null,
+        text: String? = null,
+        option: String? = null,
+        visible: Boolean = true,
+    ): BrowserResult
 }
 
 sealed class PageOutcome {

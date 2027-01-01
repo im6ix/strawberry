@@ -43,7 +43,7 @@ import ai.strawberry.store.ChatStore
 import ai.strawberry.store.MemoryStore
 import ai.strawberry.store.VaultStore
 import ai.strawberry.tools.FindOnPageTool
-import ai.strawberry.tools.InteractTool
+import ai.strawberry.tools.BrowserTool
 import ai.strawberry.tools.ScheduleCancelTool
 import ai.strawberry.tools.ScheduleCreateTool
 import ai.strawberry.tools.ScheduleListTool
@@ -271,7 +271,7 @@ class AppContainer(
                         WebSearchTool(searcher),
                         VisitTool(fetch),
                         FindOnPageTool(),
-                        InteractTool(engine),
+                        BrowserTool(engine, visible = true),
                     ) + foregroundScheduleTools() + foregroundCalendarTools()
                 },
                 approvalStore = approvalStore,

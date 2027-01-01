@@ -168,7 +168,7 @@ class ScheduledRunMonitorTest {
         assertTrue(user.contains("monitor"))
         assertTrue(user.contains("none yet"))
         val names = toolNames(0, model)
-        assertTrue(names.containsAll(setOf("schedule_record_observation", "visit", "web_search", "find_on_page", "interact")))
+        assertTrue(names.containsAll(setOf("schedule_record_observation", "visit", "web_search", "find_on_page", "browser")))
         assertFalse(names.any { it in setOf("schedule_create", "schedule_update", "schedule_pause", "schedule_cancel") })
 
         assertEquals("quiz-1", store.get(schedule.id)!!.baseline!!.value)

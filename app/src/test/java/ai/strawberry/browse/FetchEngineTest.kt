@@ -53,8 +53,14 @@ class FetchEngineTest {
             return queue.removeAt(0)
         }
 
-        override suspend fun interact(url: String, action: String, selector: String?): WebViewResult =
-            error("not used")
+        override suspend fun browserAction(
+            url: String,
+            action: String,
+            ref: String?,
+            text: String?,
+            option: String?,
+            visible: Boolean,
+        ): BrowserResult = error("not used")
     }
 
     private class FakeAssist(private val grant: Boolean) : AssistGateway {

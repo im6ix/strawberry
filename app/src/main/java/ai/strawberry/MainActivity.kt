@@ -17,7 +17,7 @@ import ai.strawberry.notify.ScheduleNotifier
 import ai.strawberry.schedule.GO_API_ENDPOINT
 import ai.strawberry.search.DdgSearcher
 import ai.strawberry.tools.FindOnPageTool
-import ai.strawberry.tools.InteractTool
+import ai.strawberry.tools.BrowserTool
 import ai.strawberry.tools.VisitTool
 import ai.strawberry.tools.WebSearchTool
 import ai.strawberry.ui.agents.AgentProfileScreen
@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
                         WebSearchTool(searcher),
                         VisitTool(fetch),
                         FindOnPageTool(),
-                        InteractTool(engine),
+                        BrowserTool(engine, visible = true),
                     ) + container.foregroundScheduleTools(
                         onScheduleCreated = { requestNotificationPermissionIfNeeded() },
                     ) + container.foregroundCalendarTools()
